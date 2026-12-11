@@ -82,6 +82,44 @@ packages for:
     * - Queue tasks
       - ``jobs``
 
+Feature Filtering
+=================
+
+Use ``include_features``, ``exclude_features``, or ``feature_filter`` on
+``AutowireConfig`` to mount only selected child feature packages:
+
+.. code-block:: python
+
+    AutowireConfig(
+        domain_packages=["my_app.domains"],
+        include_features=("accounts", "billing"),
+    )
+
+Or mount every discovered feature package except specific ones
+(``exclude_features`` takes precedence when combined with
+``include_features``):
+
+.. code-block:: python
+
+    AutowireConfig(
+        domain_packages=["my_app.domains"],
+        exclude_features=("legacy",),
+    )
+
+Filtering runs before import so excluded packages are never imported. For
+dynamic flag-driven selection, pass ``feature_filter`` accepting a child
+feature name and returning a boolean:
+
+.. code-block:: python
+
+    AutowireConfig(
+        domain_packages=["my_app.domains"],
+        feature_filter=lambda name: name in enabled_features,
+    )
+
+The same filter applies to controller discovery, listener discovery, the
+``"queues"`` integration, and custom ``AutowireLoader`` integrations.
+
 Optional Integrations
 =====================
 

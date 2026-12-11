@@ -5,27 +5,60 @@ on:
     types: [published]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  build:
+    name: Build and verify distributions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Set up Python
+        run: uv python install 3.14 3.10
+
+      - name: Build and verify release distributions
+        env:
+          RELEASE_EVENT_NAME: ${{ github.event_name }}
+          RELEASE_PYTHONS: "3.14"
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+        run: |
+          uv sync --locked --no-default-groups --group build --python 3.14
+          uv build --out-dir dist
+          uv run --no-sync python tools/check_release.py --dist-dir dist
+
+      - name: Upload release distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-dists
+          path: dist/
+
   publish-release:
+    name: Publish to PyPI
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       id-token: write
     environment: release
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-
-      - name: Set up Python
-        run: uv python install 3.13
-
-      - name: Install dependencies
-        run: uv sync
-
-      - name: Build package
-        run: uv build
+      - name: Download release distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-dists
+          path: dist/
 
       - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

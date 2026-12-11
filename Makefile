@@ -11,11 +11,15 @@ SHELL := /bin/bash
 MAKEFLAGS += --no-print-directory
 
 PYTHON_VERSION ?= 3.10
-UV_RUN ?= uv run --python $(PYTHON_VERSION)
+UV_SYNC_ARGS ?= --all-groups --all-extras
+UV_RUN ?= uv run
 PACKAGE_DIR := litestar_autowire
 TEST_DIR := tests
 DOCS_DIR := docs
-RUFF_DIRS := $(PACKAGE_DIR) $(TEST_DIR) $(DOCS_DIR)
+TOOLS_DIR := tools
+RUFF_DIRS := $(PACKAGE_DIR) $(TEST_DIR) $(DOCS_DIR) $(TOOLS_DIR)
+
+-include .env.mk
 
 # -----------------------------------------------------------------------------
 # Display Formatting and Colors
@@ -36,7 +40,7 @@ ERROR := $(shell printf "$(RED)✖$(NC)")
 
 .PHONY: help
 help:                                               ## Display this help text for Makefile
-	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
 
 # =============================================================================
 # Installation and Environment Setup
@@ -51,13 +55,13 @@ install-uv:                                         ## Install latest version of
 .PHONY: install
 install: clean                                      ## Install development dependencies
 	@echo "$(INFO) Installing project dependencies..."
-	@uv sync --all-extras --dev
+	@uv sync $(UV_SYNC_ARGS) --python $(PYTHON_VERSION)
 	@echo "$(OK) Installation complete"
 
 .PHONY: destroy
 destroy:                                            ## Destroy the virtual environment
 	@echo "$(INFO) Destroying virtual environment..."
-	@$(UV_RUN) pre-commit clean >/dev/null 2>&1 || true
+	@uvx prek clean >/dev/null 2>&1 || true
 	@rm -rf .venv
 	@echo "$(OK) Virtual environment destroyed"
 
@@ -66,12 +70,12 @@ destroy:                                            ## Destroy the virtual envir
 # =============================================================================
 
 .PHONY: upgrade
-upgrade:                                            ## Upgrade dependencies and pre-commit hooks
+upgrade:                                            ## Upgrade dependencies and prek hooks
 	@echo "$(INFO) Updating dependencies..."
 	@uv lock --upgrade
 	@echo "$(OK) Dependencies updated"
-	@$(UV_RUN) pre-commit autoupdate
-	@echo "$(OK) Pre-commit hooks updated"
+	@$(UV_RUN) prek autoupdate --cooldown-days 7
+	@echo "$(OK) prek hooks updated (7-day cooldown)"
 	@uv lock >/dev/null 2>&1
 
 .PHONY: lock
@@ -79,6 +83,15 @@ lock:                                               ## Refresh uv.lock
 	@echo "$(INFO) Refreshing uv.lock..."
 	@uv lock
 	@echo "$(OK) Lockfile refreshed"
+
+.PHONY: audit
+audit:                                              ## Audit locked dependencies with pip-audit
+	@echo "$(INFO) Auditing locked dependencies..."
+	@tmp_reqs=$$(mktemp)
+	@trap 'rm -f "$$tmp_reqs"' EXIT
+	@uv export --no-hashes --no-emit-project --all-extras --all-groups -o "$$tmp_reqs" >/dev/null
+	@uvx pip-audit --no-deps --disable-pip -r "$$tmp_reqs"
+	@echo "$(OK) Dependency audit complete"
 
 # =============================================================================
 # Build and Release
@@ -90,6 +103,12 @@ build:                                              ## Build package distributio
 	@uv build
 	@echo "$(OK) Package build complete"
 
+.PHONY: release-smoke
+release-smoke:                                      ## Verify release archives and wheels across supported Pythons
+	@echo "$(INFO) Verifying release archives and wheels..."
+	@$(UV_RUN) python tools/check_release.py
+	@echo "$(OK) Release verification complete"
+
 .PHONY: release
 release:                                            ## Bump version for a release (bump=major|minor|patch|pre)
 	@if [ -z "$(bump)" ]; then \
@@ -99,27 +118,29 @@ release:                                            ## Bump version for a releas
 	@echo "$(INFO) Preparing release bump ($(bump))..."
 	@$(MAKE) clean
 	@$(UV_RUN) bump-my-version bump $(bump)
-	@uv lock
+	@uv lock --upgrade-package litestar-autowire >/dev/null 2>&1
+	@$(MAKE) docs
 	@$(MAKE) build
 	@echo "$(OK) Release version bumped successfully"
 
 .PHONY: pre-release
-pre-release:                                        ## Start a pre-release: make pre-release version=0.1.0-alpha.1
+pre-release:                                        ## Start a pre-release: make pre-release version=0.3.0a1
 	@if [ -z "$(version)" ]; then \
-		echo "$(ERROR) Usage: make pre-release version=X.Y.Z-alpha.N"; \
+		echo "$(ERROR) Usage: make pre-release version=X.Y.ZaN"; \
 		echo ""; \
 		echo "Pre-release workflow:"; \
-		echo "  1. Start alpha:     make pre-release version=0.1.0-alpha.1"; \
-		echo "  2. Next alpha:      make pre-release version=0.1.0-alpha.2"; \
-		echo "  3. Move to beta:    make pre-release version=0.1.0-beta.1"; \
-		echo "  4. Move to rc:      make pre-release version=0.1.0-rc.1"; \
+		echo "  1. Start alpha:     make pre-release version=0.3.0a1"; \
+		echo "  2. Next alpha:      make pre-release version=0.3.0a2"; \
+		echo "  3. Move to beta:    make pre-release version=0.3.0b1"; \
+		echo "  4. Move to rc:      make pre-release version=0.3.0rc1"; \
 		echo "  5. Final release:   make release bump=pre (from rc) OR bump=patch/minor (from stable)"; \
 		exit 1; \
 	fi
 	@echo "$(INFO) Preparing pre-release $(version)..."
 	@$(MAKE) clean
 	@$(UV_RUN) bump-my-version bump --new-version $(version) pre
-	@uv lock
+	@uv lock --upgrade-package litestar-autowire >/dev/null 2>&1
+	@$(MAKE) docs
 	@$(MAKE) build
 	@echo "$(OK) Pre-release version bumped successfully"
 
@@ -161,9 +182,10 @@ quick-test:                                         ## Run tests with fail-fast 
 	@echo "$(OK) Quick tests complete"
 
 .PHONY: coverage
-coverage:                                           ## Run tests with coverage
+coverage:                                           ## Run tests with branch coverage gate
 	@echo "$(INFO) Running tests with coverage..."
-	@$(UV_RUN) pytest $(TEST_DIR) --cov=$(PACKAGE_DIR) --cov-report=term-missing --cov-report=xml --cov-report=html
+	@$(UV_RUN) pytest $(TEST_DIR) --cov=$(PACKAGE_DIR) --cov-branch --cov-report=term-missing --cov-report=xml --cov-report=html
+	@$(UV_RUN) coverage report --fail-under=95
 	@echo "$(OK) Coverage report generated"
 
 # -----------------------------------------------------------------------------
@@ -173,13 +195,13 @@ coverage:                                           ## Run tests with coverage
 .PHONY: mypy
 mypy:                                               ## Run mypy
 	@echo "$(INFO) Running mypy..."
-	@$(UV_RUN) mypy $(PACKAGE_DIR) $(TEST_DIR)
+	@$(UV_RUN) mypy
 	@echo "$(OK) Mypy checks passed"
 
 .PHONY: pyright
 pyright:                                            ## Run pyright
 	@echo "$(INFO) Running pyright..."
-	@$(UV_RUN) pyright $(PACKAGE_DIR) $(TEST_DIR)
+	@$(UV_RUN) pyright
 	@echo "$(OK) Pyright checks passed"
 
 .PHONY: type-check
@@ -189,11 +211,36 @@ type-check: mypy pyright                            ## Run all type checking
 # Linting and Formatting
 # -----------------------------------------------------------------------------
 
-.PHONY: pre-commit
-pre-commit:                                         ## Run pre-commit hooks
-	@echo "$(INFO) Running pre-commit checks..."
-	@$(UV_RUN) pre-commit run --color=always --all-files
-	@echo "$(OK) Pre-commit checks passed"
+.PHONY: prek
+prek:                                               ## Run prek hooks across working tree files
+	@echo "$(INFO) Running prek checks..."
+	@mapfile -t files < <(comm -23 <(git ls-files --cached --others --exclude-standard 2>/dev/null | sort -u) <(git ls-files --deleted 2>/dev/null | sort -u))
+	@if [ "$${#files[@]}" -gt 0 ]; then \
+		$(UV_RUN) prek run --show-diff-on-failure --color=always --files "$${files[@]}"; \
+	else \
+		$(UV_RUN) prek run --show-diff-on-failure --color=always --all-files; \
+	fi
+	@echo "$(OK) prek checks passed"
+
+.PHONY: zizmor
+zizmor:                                             ## Run zizmor workflow checks
+	@echo "$(INFO) Running zizmor workflow checks..."
+	@if [ -d ".github/workflows" ]; then \
+		if [ -x ".venv/bin/zizmor" ]; then \
+			$(UV_RUN) zizmor .github/workflows; \
+		else \
+			uvx zizmor==1.33.1 .github/workflows; \
+		fi; \
+	else \
+		echo "$(WARN) No .github/workflows directory found"; \
+	fi
+	@echo "$(OK) zizmor workflow checks passed"
+
+.PHONY: import-boundaries
+import-boundaries:                                  ## Verify optional-dependency import boundaries
+	@echo "$(INFO) Checking import boundaries..."
+	@$(UV_RUN) python tools/check_import_boundaries.py
+	@echo "$(OK) Import boundaries passed"
 
 .PHONY: ruff-check
 ruff-check:                                         ## Run Ruff lint checks
@@ -227,10 +274,10 @@ slotscheck:                                         ## Run slotscheck
 	@echo "$(OK) Slotscheck complete"
 
 .PHONY: lint
-lint: ruff-check format-check type-check slotscheck ## Run all lint and type checks
+lint: prek type-check slotscheck import-boundaries zizmor ## Run all lint, type, boundary, and workflow checks
 
 .PHONY: check-all
-check-all: lint test-all coverage                   ## Run all checks (lint, test, coverage)
+check-all: lint coverage docs docs-linkcheck build  ## Run all checks (lint, coverage, docs, build)
 	@echo "$(OK) All checks passed"
 
 # =============================================================================
@@ -257,14 +304,8 @@ docs-serve: docs-clean                              ## Serve documentation local
 .PHONY: docs-linkcheck
 docs-linkcheck:                                     ## Check documentation links
 	@echo "$(INFO) Checking documentation links..."
-	@$(UV_RUN) sphinx-build -b linkcheck $(DOCS_DIR) $(DOCS_DIR)/_build/linkcheck -D linkcheck_ignore='http://.*','https://.*'
+	@$(UV_RUN) sphinx-build -W --keep-going -b linkcheck $(DOCS_DIR) $(DOCS_DIR)/_build/linkcheck
 	@echo "$(OK) Link check complete"
-
-.PHONY: docs-linkcheck-full
-docs-linkcheck-full:                                ## Run full documentation link check
-	@echo "$(INFO) Running full link check..."
-	@$(UV_RUN) sphinx-build -b linkcheck $(DOCS_DIR) $(DOCS_DIR)/_build/linkcheck -D linkcheck_anchors=0
-	@echo "$(OK) Full link check complete"
 
 # =============================================================================
 # Development Targets

@@ -77,6 +77,32 @@ The summary includes the number of loaded controllers, domains, listeners, and
 tasks. Debug logs include the controller inventory grouped by domain. Set
 `log_discovered=False` to disable these logs.
 
+## Feature Filtering
+
+Filter discovered child feature packages before import using `include_features`,
+`exclude_features`, or a callable `feature_filter`:
+
+```python
+AutowireConfig(
+    domain_packages=["my_app.domains"],
+    include_features=("accounts", "billing"),
+)
+```
+
+Or mount every feature package except specific ones (`exclude_features` takes
+precedence when combined with `include_features`):
+
+```python
+AutowireConfig(
+    domain_packages=["my_app.domains"],
+    exclude_features=("legacy",),
+)
+```
+
+Excluded packages are never imported. The same filter applies to controllers,
+event listeners, `"queues"` task discovery, and custom `AutowireLoader`
+integrations.
+
 ## Integrations
 
 Built-in integrations use string aliases:

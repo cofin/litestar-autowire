@@ -3,15 +3,24 @@
 import logging
 from typing import TYPE_CHECKING, Any
 
+from litestar import Router
 from litestar.plugins import InitPluginProtocol
 
 from litestar_autowire.config import AutowireConfig
-from litestar_autowire.discovery import discover_controllers, discover_feature_packages, discover_listeners
+from litestar_autowire.discovery import (
+    FeatureFilter,
+    discover_controllers,
+    discover_feature_packages,
+    discover_listeners,
+)
 from litestar_autowire.integrations import AutowireContext
 
 if TYPE_CHECKING:
     from litestar import Controller
     from litestar.config.app import AppConfig
+    from litestar.events import EventListener
+
+__all__ = ("AutowirePlugin",)
 
 logger = logging.getLogger(__name__)
 
@@ -32,21 +41,35 @@ class AutowirePlugin(InitPluginProtocol):
 
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
         """Discover configured components and add them to the app config."""
-        controller_count = 0
-        controller_inventory: dict[str, list[str]] = {}
-        listener_count = 0
-        feature_packages = discover_feature_packages(self.config.domain_packages) if self.config.domain_packages else ()
+        feature_filter = _memoize_feature_filter(self.config.feature_filter)
+        feature_packages: tuple[str, ...] = ()
+        if self.config.domain_packages:
+            feature_packages = discover_feature_packages(
+                self.config.domain_packages,
+                include_features=self.config.include_features,
+                exclude_features=self.config.exclude_features,
+                feature_filter=feature_filter,
+            )
 
         controllers: list[type[Controller]] = []
         if self.config.domain_packages and self.config.discover_controllers:
-            controllers = discover_controllers(self.config.domain_packages, self.config.controller_modules)
-            controller_count = len(controllers)
-            controller_inventory = self._controller_inventory_by_domain(controllers)
+            controllers = discover_controllers(
+                self.config.domain_packages,
+                self.config.controller_modules,
+                include_features=self.config.include_features,
+                exclude_features=self.config.exclude_features,
+                feature_filter=feature_filter,
+            )
 
-        listeners = []
+        listeners: list[EventListener] = []
         if self.config.domain_packages and self.config.discover_listeners:
-            listeners = discover_listeners(self.config.domain_packages, self.config.listener_modules)
-            listener_count = len(listeners)
+            listeners = discover_listeners(
+                self.config.domain_packages,
+                self.config.listener_modules,
+                include_features=self.config.include_features,
+                exclude_features=self.config.exclude_features,
+                feature_filter=feature_filter,
+            )
 
         context = AutowireContext(
             app_config=app_config,
@@ -59,66 +82,72 @@ class AutowirePlugin(InitPluginProtocol):
         for integration in self.config.integrations:
             integration.on_autowire(context)
 
-        if self.config.domain_packages and self.config.discover_controllers:
+        if context.controllers or (self.config.domain_packages and self.config.discover_controllers):
             self._register_controllers(context.app_config, context.controllers, context.router_class)
-        if self.config.domain_packages and self.config.discover_listeners:
+        if context.listeners:
             context.app_config.listeners.extend(context.listeners)
 
         if self.config.log_discovered:
-            self._defer_discovery_log(context, controller_count, controller_inventory, listener_count)
+            controller_inventory = self._controller_inventory_by_domain(context.controllers)
+            self._defer_discovery_log(
+                context.app_config,
+                len(context.controllers),
+                controller_inventory,
+                len(context.listeners),
+                context.task_count,
+            )
         return context.app_config
 
     def _defer_discovery_log(
         self,
-        context: AutowireContext,
+        app_config: "AppConfig",
         controller_count: int,
         controller_inventory: dict[str, list[str]],
         listener_count: int,
+        task_count: int,
     ) -> None:
-        startup_hooks = list(context.app_config.on_startup or [])
+        startup_hooks = list(app_config.on_startup or [])
 
         def log_autowire_discovery() -> None:
-            self._log_discovery_summary(context, controller_count, controller_inventory, listener_count)
+            self._log_discovery_summary(controller_count, controller_inventory, listener_count, task_count)
 
         startup_hooks.append(log_autowire_discovery)
-        context.app_config.on_startup = startup_hooks
+        app_config.on_startup = startup_hooks
 
     def _log_discovery_summary(
-        self,
-        context: AutowireContext,
-        controller_count: int,
-        controller_inventory: dict[str, list[str]],
-        listener_count: int,
+        self, controller_count: int, controller_inventory: dict[str, list[str]], listener_count: int, task_count: int
     ) -> None:
         logger.info(
             "Autowire discovery complete: controllers=%d domains=%d listeners=%d tasks=%d",
             controller_count,
             len(controller_inventory),
             listener_count,
-            context.task_count,
+            task_count,
         )
         if controller_inventory:
             logger.debug("Autowire controller inventory by domain: %s", controller_inventory)
 
     def _register_controllers(
-        self,
-        app_config: "AppConfig",
-        controllers: "list[type[Controller]]",
-        router_class: "type[Any] | None",
+        self, app_config: "AppConfig", controllers: "list[type[Controller]]", router_class: "type[Any] | None"
     ) -> None:
         if not controllers:
             logger.warning(
-                "Autowire discovered no controllers in domain packages: %s",
-                ", ".join(self.config.domain_packages),
+                "Autowire discovered no controllers in domain packages: %s", ", ".join(self.config.domain_packages)
             )
             return
 
-        if router_class is None:
+        effective_router_class = router_class
+        if effective_router_class is None and (
+            self.config.before_request is not None or self.config.after_response is not None
+        ):
+            effective_router_class = Router
+
+        if effective_router_class is None:
             app_config.route_handlers.extend(controllers)
             return
 
         app_config.route_handlers.append(
-            router_class(
+            effective_router_class(
                 path="/",
                 route_handlers=controllers,
                 before_request=self.config.before_request,
@@ -135,7 +164,7 @@ class AutowirePlugin(InitPluginProtocol):
         return {domain: sorted(names) for domain, names in sorted(inventory.items())}
 
     def _domain_name_for_module(self, module_name: str) -> str:
-        for package_name in self.config.domain_packages:
+        for package_name in sorted(self.config.domain_packages, key=len, reverse=True):
             if module_name == package_name:
                 return package_name.rsplit(".", maxsplit=1)[-1]
 
@@ -149,3 +178,16 @@ class AutowirePlugin(InitPluginProtocol):
                 return package_name.rsplit(".", maxsplit=1)[-1]
             return first_part
         return "unknown"
+
+
+def _memoize_feature_filter(feature_filter: FeatureFilter | None) -> FeatureFilter | None:
+    if feature_filter is None:
+        return None
+    decisions: dict[str, bool] = {}
+
+    def cached_filter(feature_name: str) -> bool:
+        if feature_name not in decisions:
+            decisions[feature_name] = bool(feature_filter(feature_name))
+        return decisions[feature_name]
+
+    return cached_filter

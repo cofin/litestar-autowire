@@ -115,6 +115,8 @@ API
 .. autoclass:: litestar_autowire.AutowirePlugin
     :members:
 
+.. autodata:: litestar_autowire.FeatureFilter
+
 .. autofunction:: litestar_autowire.discover_feature_packages
 
 .. autofunction:: litestar_autowire.discover_controllers

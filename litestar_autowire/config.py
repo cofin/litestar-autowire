@@ -4,9 +4,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from litestar_autowire.integrations import AutowireIntegration, AutowireIntegrationsInput, normalize_integrations
+from litestar_autowire._internal import normalize_optional_str_tuple, normalize_str_tuple, validate_feature_filter
+from litestar_autowire.discovery import FeatureFilter
+from litestar_autowire.integrations import (
+    SUPPORTED_INTEGRATIONS,
+    AutowireIntegration,
+    AutowireIntegrationsInput,
+    normalize_integrations,
+)
 
-SUPPORTED_INTEGRATIONS = frozenset({"dishka", "queues"})
+__all__ = ("SUPPORTED_INTEGRATIONS", "AutowireConfig")
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -21,6 +28,14 @@ class AutowireConfig:
             objects. Supported built-in values are ``"dishka"`` to wrap
             discovered controllers in Dishka's Litestar router and ``"queues"``
             to import task modules with ``litestar_queues.discover_tasks``.
+        include_features: Optional allowlist of child feature package names (or
+            full dotted package paths) to include before import. When set, only
+            matching feature packages are discovered.
+        exclude_features: Child feature package names (or full dotted package
+            paths) to skip before import. Takes precedence over
+            ``include_features``.
+        feature_filter: Optional callable receiving each discovered child
+            feature name and returning whether that feature should be imported.
         discover_controllers: Register discovered ``Controller`` subclasses.
         discover_listeners: Register discovered Litestar event listeners.
         controller_modules: Submodule names that may contain controllers.
@@ -37,6 +52,9 @@ class AutowireConfig:
 
     domain_packages: tuple[str, ...] = ()
     integrations: tuple[AutowireIntegration, ...] = ()
+    include_features: tuple[str, ...] | None = None
+    exclude_features: tuple[str, ...] = ()
+    feature_filter: FeatureFilter | None = None
     discover_controllers: bool = True
     discover_listeners: bool = True
     controller_modules: tuple[str, ...] = ("controllers", "routes", "controller", "route")
@@ -53,6 +71,9 @@ class AutowireConfig:
         *,
         domain_packages: Iterable[str] | str = (),
         integrations: AutowireIntegrationsInput = (),
+        include_features: Iterable[str] | str | None = None,
+        exclude_features: Iterable[str] | str = (),
+        feature_filter: FeatureFilter | None = None,
         discover_controllers: bool = True,
         discover_listeners: bool = True,
         controller_modules: Iterable[str] | str = ("controllers", "routes", "controller", "route"),
@@ -70,13 +91,18 @@ class AutowireConfig:
             msg = "AutowireConfig.extensions was renamed to integrations. Use integrations=[...]."
             raise TypeError(msg)
 
-        object.__setattr__(self, "domain_packages", _as_tuple(domain_packages))
+        validate_feature_filter(feature_filter)
+
+        object.__setattr__(self, "domain_packages", normalize_str_tuple(domain_packages))
         object.__setattr__(self, "integrations", normalize_integrations(integrations))
+        object.__setattr__(self, "include_features", normalize_optional_str_tuple(include_features))
+        object.__setattr__(self, "exclude_features", normalize_str_tuple(exclude_features))
+        object.__setattr__(self, "feature_filter", feature_filter)
         object.__setattr__(self, "discover_controllers", discover_controllers)
         object.__setattr__(self, "discover_listeners", discover_listeners)
-        object.__setattr__(self, "controller_modules", _as_tuple(controller_modules))
-        object.__setattr__(self, "listener_modules", _as_tuple(listener_modules))
-        object.__setattr__(self, "task_modules", _as_tuple(task_modules))
+        object.__setattr__(self, "controller_modules", normalize_str_tuple(controller_modules))
+        object.__setattr__(self, "listener_modules", normalize_str_tuple(listener_modules))
+        object.__setattr__(self, "task_modules", normalize_str_tuple(task_modules))
         object.__setattr__(self, "router_class", router_class)
         object.__setattr__(self, "before_request", before_request)
         object.__setattr__(self, "after_response", after_response)
@@ -86,9 +112,3 @@ class AutowireConfig:
     def integration_enabled(self, name: str) -> bool:
         """Return whether an integration with ``name`` is enabled."""
         return any(integration.name == name for integration in self.integrations)
-
-
-def _as_tuple(value: Iterable[str] | str) -> tuple[str, ...]:
-    if isinstance(value, str):
-        return (value,)
-    return tuple(value)
