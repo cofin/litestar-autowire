@@ -1,4 +1,9 @@
-"""Sphinx configuration for Litestar Autowire."""
+"""Sphinx configuration for Litestar Autowire.
+
+Section auto-labels are capped at ``autosectionlabel_maxdepth = 2`` so repeated
+subsection headings do not collide under ``sphinx-build -W``, and Shibuya's dark
+bridge is pointed directly at our custom Pygments style.
+"""
 
 import sys
 from pathlib import Path
@@ -10,7 +15,7 @@ current_path = Path(__file__).parent.parent.resolve()
 sys.path.append(str(current_path))
 
 project = "Litestar Autowire"
-copyright = "2026, Litestar Organization"  # noqa: A001
+copyright = "2026, Litestar Organization"
 author = "Litestar Developers"
 release = __version__
 version = __version__
@@ -34,19 +39,17 @@ intersphinx_mapping = {
     "litestar": ("https://docs.litestar.dev/latest/", None),
 }
 
-autodoc_default_options = {
-    "members": True,
-    "show-inheritance": True,
-    "special-members": "__init__",
-}
+autodoc_default_options = {"members": True, "show-inheritance": True, "special-members": "__init__"}
 autodoc_member_order = "bysource"
 autosectionlabel_prefix_document = True
+autosectionlabel_maxdepth = 2
 napoleon_google_docstring = True
 nitpicky = False
 smartquotes = False
 suppress_warnings = ["app.add_node", "ref.python", "autodoc", "duplicate"]
 
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+linkcheck_ignore = [r"^https://discord\.gg/", r"^https://img\.shields\.io/"]
 
 html_theme = "shibuya"
 html_static_path = ["_static"]
@@ -72,9 +75,6 @@ try:
 except ModuleNotFoundError:
     pass
 else:
-    # Match the sibling docs setups: point Shibuya's dark bridge at our style
-    # directly instead of relying on plugin-style scanning of the top-level
-    # ``tools`` package.
     ShibuyaPygmentsBridge.dark_style_name = autowire_dark_style
 
 __all__ = ("setup",)
@@ -98,11 +98,7 @@ html_theme_options: "dict[str, Any]" = {
                     "url": "getting-started",
                     "summary": "Install the plugin and autowire your first feature package.",
                 },
-                {
-                    "title": "Changelog",
-                    "url": "changelog",
-                    "summary": "See what changed in each release.",
-                },
+                {"title": "Changelog", "url": "changelog", "summary": "See what changed in each release."},
             ],
         },
         {

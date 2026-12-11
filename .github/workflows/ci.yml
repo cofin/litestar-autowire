@@ -6,60 +6,135 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  lint:
+  prek:
+    name: Ruff and prek
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-      - name: Set up Python
-        run: uv python install 3.10
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-      - name: Run lint and type checks
-        run: make lint
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync --locked --all-groups --all-extras --python 3.14
+      - env:
+          UV_RUN: "uv run --no-sync"
+        run: |
+          make prek
+          make import-boundaries
+          make zizmor
 
-  test:
-    name: test py${{ matrix.python-version }}
+  mypy:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync --locked --all-groups --all-extras --python 3.14
+      - env:
+          UV_RUN: "uv run --no-sync"
+        run: make mypy
+
+  pyright:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync --locked --all-groups --all-extras --python 3.14
+      - env:
+          UV_RUN: "uv run --no-sync"
+        run: make pyright
+
+  slotscheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync --locked --all-groups --all-extras --python 3.14
+      - env:
+          UV_RUN: "uv run --no-sync"
+        run: make slotscheck
+
+  test_python:
+    name: test (python ${{ matrix.python-version }})
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    uses: $/.github/workflows/test.yml
+    with:
+      coverage: ${{ matrix.python-version == '3.14' }}
+      python-version: ${{ matrix.python-version }}
+
+  test_without_extras:
+    name: test (no optional extras)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-      - name: Set up Python
-        run: uv python install ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-      - name: Run tests
-        run: uv run --python ${{ matrix.python-version }} pytest tests
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync --locked --no-default-groups --group test --python 3.14
+      - run: uv run --no-sync pytest tests
 
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-      - name: Set up Python
-        run: uv python install 3.10
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-      - name: Build docs
-        run: make docs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14
+      - run: uv sync --locked --no-default-groups --group doc --all-extras --python 3.14
+      - env:
+          UV_RUN: "uv run --no-sync"
+        run: |
+          make docs
+          make docs-linkcheck
 
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-      - name: Set up Python
-        run: uv python install 3.10
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-      - name: Build package
-        run: make build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14 3.10
+      - run: uv sync --locked --no-default-groups --group build --python 3.14
+      - name: Build and verify release archive and wheel
+        env:
+          RELEASE_PYTHONS: "3.14"
+        run: |
+          uv build --out-dir dist
+          uv run --no-sync python tools/check_release.py --dist-dir dist

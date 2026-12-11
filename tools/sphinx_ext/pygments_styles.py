@@ -1,5 +1,7 @@
 """Custom Pygments styles for Litestar Autowire documentation."""
 
+from typing import Any, ClassVar
+
 from pygments.style import Style
 from pygments.token import (
     Comment,
@@ -22,7 +24,7 @@ class LitestarAutowireLightStyle(Style):
     name = "litestar-autowire-light"
     background_color = "#f1f4f9"
 
-    styles = {
+    styles: ClassVar[dict[Any, str]] = {
         Token: "#202235",
         Whitespace: "",
         Error: "#dc2626",
@@ -98,7 +100,7 @@ class LitestarAutowireDarkStyle(Style):
     name = "litestar-autowire-dark"
     background_color = "#1a1c2e"
 
-    styles = {
+    styles: ClassVar[dict[Any, str]] = {
         Token: "#e6edf3",
         Whitespace: "",
         Error: "#ef9a9a",

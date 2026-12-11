@@ -3,6 +3,7 @@
 from litestar_autowire.__metadata__ import __project__, __version__
 from litestar_autowire.config import AutowireConfig
 from litestar_autowire.discovery import (
+    FeatureFilter,
     clear_autowire_cache,
     discover_controllers,
     discover_feature_packages,
@@ -27,6 +28,7 @@ __all__ = (
     "AutowireLoader",
     "AutowirePlugin",
     "DishkaIntegration",
+    "FeatureFilter",
     "QueuesIntegration",
     "__project__",
     "__version__",

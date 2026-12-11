@@ -19,6 +19,8 @@ Useful Commands
     make test
     make lint
     make docs
+    make docs-linkcheck
+    make release-smoke
     make build
 
 Contribution Notes

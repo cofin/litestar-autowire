@@ -1,20 +1,45 @@
 """Package walkers used by :class:`litestar_autowire.AutowirePlugin`."""
 
 import importlib
+import importlib.util
 import inspect
 import logging
 import pkgutil
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, TypeAlias, TypeVar, cast
 
 from litestar import Controller
 from litestar.events import EventListener
 
+from litestar_autowire._internal import (
+    is_requested_module_missing,
+    normalize_optional_str_tuple,
+    normalize_str_tuple,
+    validate_feature_filter,
+)
+
+__all__ = (
+    "FeatureFilter",
+    "clear_autowire_cache",
+    "discover_controllers",
+    "discover_feature_packages",
+    "discover_listeners",
+    "discover_queue_tasks",
+    "find_controllers_in_module",
+    "find_listeners_in_module",
+    "import_optional_module",
+)
+
+FeatureFilter: TypeAlias = Callable[[str], bool]
+
 logger = logging.getLogger(__name__)
 
-_controller_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[type[Controller]]] = {}
-_listener_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[EventListener]] = {}
+_ComponentT = TypeVar("_ComponentT")
+_DiscoveryCacheKey: TypeAlias = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...] | None, tuple[str, ...]]
+_controller_cache: dict[_DiscoveryCacheKey, list[type[Controller]]] = {}
+_listener_cache: dict[_DiscoveryCacheKey, list[EventListener]] = {}
 _feature_package_cache: dict[str, tuple[str, ...]] = {}
 _module_import_cache: dict[str, ModuleType | None] = {}
 
@@ -35,10 +60,8 @@ def find_controllers_in_module(module: ModuleType) -> list[type[Controller]]:
     """
     controllers: list[type[Controller]] = []
     module_name = module.__name__
-    for name, value in inspect.getmembers(module, inspect.isclass):
-        if value is Controller:
-            continue
-        if name.startswith("_"):
+    for name, value in vars(module).items():
+        if name.startswith("_") or not inspect.isclass(value) or value is Controller:
             continue
         if getattr(value, "__module__", None) != module_name:
             continue
@@ -48,62 +71,71 @@ def find_controllers_in_module(module: ModuleType) -> list[type[Controller]]:
 
 
 def find_listeners_in_module(module: ModuleType) -> list[EventListener]:
-    """Return Litestar event listeners defined in ``module``."""
-    return [value for _, value in inspect.getmembers(module) if isinstance(value, EventListener)]
+    """Return Litestar event listeners bound to a name in ``module``.
+
+    Listener decorators that were never applied to a callable are ignored
+    because Litestar cannot register them.
+    """
+    return [
+        value
+        for value in vars(module).values()
+        if isinstance(value, EventListener) and getattr(value, "fn", None) is not None
+    ]
 
 
 def discover_controllers(
-    packages: tuple[str, ...] | list[str],
-    module_names: tuple[str, ...] | list[str] = ("controllers", "routes", "controller", "route"),
+    packages: Iterable[str] | str,
+    module_names: Iterable[str] | str = ("controllers", "routes", "controller", "route"),
+    *,
+    include_features: Iterable[str] | str | None = None,
+    exclude_features: Iterable[str] | str = (),
+    feature_filter: FeatureFilter | None = None,
 ) -> list[type[Controller]]:
     """Discover ``Controller`` subclasses under package feature folders."""
-    package_tuple = tuple(packages)
-    module_tuple = tuple(module_names)
-    cache_key = (package_tuple, module_tuple)
-    cached = _controller_cache.get(cache_key)
-    if cached is not None:
-        return list(cached)
-
-    discovered: list[type[Controller]] = []
-    for feature_package in discover_feature_packages(package_tuple):
-        for module_name in module_tuple:
-            module_path = f"{feature_package}.{module_name}"
-            discovered.extend(_discover_controllers_in_module_path(module_path))
-
-    result = _dedupe(discovered)
-    _controller_cache[cache_key] = result
-    return list(result)
+    return _discover_components(
+        _controller_cache,
+        find_controllers_in_module,
+        packages,
+        module_names,
+        include_features=include_features,
+        exclude_features=exclude_features,
+        feature_filter=feature_filter,
+    )
 
 
 def discover_listeners(
-    packages: tuple[str, ...] | list[str],
-    module_names: tuple[str, ...] | list[str] = ("events", "listeners"),
+    packages: Iterable[str] | str,
+    module_names: Iterable[str] | str = ("events", "listeners"),
+    *,
+    include_features: Iterable[str] | str | None = None,
+    exclude_features: Iterable[str] | str = (),
+    feature_filter: FeatureFilter | None = None,
 ) -> list[EventListener]:
     """Discover Litestar event listeners under package feature folders."""
-    package_tuple = tuple(packages)
-    module_tuple = tuple(module_names)
-    cache_key = (package_tuple, module_tuple)
-    cached = _listener_cache.get(cache_key)
-    if cached is not None:
-        return list(cached)
-
-    discovered: list[EventListener] = []
-    for feature_package in discover_feature_packages(package_tuple):
-        for module_name in module_tuple:
-            module_path = f"{feature_package}.{module_name}"
-            discovered.extend(_discover_listeners_in_module_path(module_path))
-    result = _dedupe(discovered)
-    _listener_cache[cache_key] = result
-    return list(result)
+    return _discover_components(
+        _listener_cache,
+        find_listeners_in_module,
+        packages,
+        module_names,
+        include_features=include_features,
+        exclude_features=exclude_features,
+        feature_filter=feature_filter,
+    )
 
 
 def discover_queue_tasks(
-    packages: tuple[str, ...] | list[str],
-    module_names: tuple[str, ...] | list[str] = ("jobs",),
+    packages: Iterable[str] | str,
+    module_names: Iterable[str] | str = ("jobs",),
     *,
     force_reload: bool = False,
+    include_features: Iterable[str] | str | None = None,
+    exclude_features: Iterable[str] | str = (),
+    feature_filter: FeatureFilter | None = None,
 ) -> tuple[str, ...]:
     """Import ``litestar_queues`` task modules below the configured packages.
+
+    When feature filters are provided, task discovery runs only against allowed
+    feature packages so excluded packages are never imported.
 
     Returns:
         A sorted tuple of registered task names reported by ``litestar_queues``.
@@ -111,11 +143,135 @@ def discover_queue_tasks(
     Raises:
         RuntimeError: If task discovery is enabled without installing
             ``litestar-autowire[queues]`` or a compatible ``litestar_queues``.
+        TypeError: If ``feature_filter`` is provided and is not callable.
     """
+    package_tuple = normalize_str_tuple(packages)
+    module_tuple = normalize_str_tuple(module_names)
+    include_tuple = normalize_optional_str_tuple(include_features)
+    exclude_tuple = normalize_str_tuple(exclude_features)
+    validate_feature_filter(feature_filter)
+
+    queues, discover_tasks = _load_queues_discovery()
+    task_names: set[str] = set()
+    if include_tuple is None and not exclude_tuple and feature_filter is None:
+        for package_name in package_tuple:
+            for module_name in module_tuple:
+                task_names.update(discover_tasks(package_name, subpackage=module_name, force_reload=force_reload))
+        return tuple(sorted(task_names))
+
+    feature_packages = discover_feature_packages(
+        package_tuple, include_features=include_tuple, exclude_features=exclude_tuple, feature_filter=feature_filter
+    )
+    root_task_packages = _root_task_packages(feature_packages, package_tuple, module_tuple, frozenset(exclude_tuple))
+    for module_path in root_task_packages:
+        task_names.update(_load_queue_task_module(queues, module_path, force_reload=force_reload))
+    for feature_package in feature_packages:
+        if feature_package in package_tuple or feature_package in root_task_packages:
+            continue
+        if feature_package.rsplit(".", maxsplit=1)[-1] in module_tuple:
+            task_names.update(_load_queue_task_module(queues, feature_package, force_reload=force_reload))
+            continue
+        for module_name in module_tuple:
+            task_names.update(discover_tasks(feature_package, subpackage=module_name, force_reload=force_reload))
+    return tuple(sorted(task_names))
+
+
+def discover_feature_packages(
+    packages: Iterable[str] | str,
+    *,
+    include_features: Iterable[str] | str | None = None,
+    exclude_features: Iterable[str] | str = (),
+    feature_filter: FeatureFilter | None = None,
+) -> tuple[str, ...]:
+    """Discover configured package roots and their direct feature child packages.
+
+    Filtering is applied before any child feature package is imported. When
+    ``include_features`` or ``feature_filter`` is provided, only matching child
+    feature packages are returned (unless a root package name is explicitly
+    listed in ``include_features``). When only ``exclude_features`` is provided,
+    the root package and all non-excluded child feature packages are returned.
+    """
+    package_tuple = normalize_str_tuple(packages)
+    include_tuple = normalize_optional_str_tuple(include_features)
+    exclude_set = frozenset(normalize_str_tuple(exclude_features))
+    validate_feature_filter(feature_filter)
+
+    include_set = frozenset(include_tuple) if include_tuple is not None else None
+    unfiltered = include_set is None and not exclude_set and feature_filter is None
+
+    discovered: dict[str, None] = {}
+    for package_name in package_tuple:
+        for candidate in _iter_feature_packages(package_name):
+            if unfiltered or _is_feature_selected(
+                candidate,
+                root_name=package_name,
+                include_set=include_set,
+                exclude_set=exclude_set,
+                feature_filter=feature_filter,
+            ):
+                discovered[candidate] = None
+    return tuple(discovered)
+
+
+def import_optional_module(module_path: str) -> ModuleType | None:
+    """Import an optional module without hiding dependency import failures."""
+    if module_path in _module_import_cache:
+        return _module_import_cache[module_path]
+
+    try:
+        module = importlib.import_module(module_path)
+    except ModuleNotFoundError as exc:
+        if is_requested_module_missing(module_path, exc):
+            _module_import_cache[module_path] = None
+            return None
+        raise
+    _module_import_cache[module_path] = module
+    return module
+
+
+def _discover_components(
+    cache: dict[_DiscoveryCacheKey, list[_ComponentT]],
+    find_in_module: Callable[[ModuleType], list[_ComponentT]],
+    packages: Iterable[str] | str,
+    module_names: Iterable[str] | str,
+    *,
+    include_features: Iterable[str] | str | None,
+    exclude_features: Iterable[str] | str,
+    feature_filter: FeatureFilter | None,
+) -> list[_ComponentT]:
+    package_tuple = normalize_str_tuple(packages)
+    module_tuple = normalize_str_tuple(module_names)
+    include_tuple = normalize_optional_str_tuple(include_features)
+    exclude_tuple = normalize_str_tuple(exclude_features)
+
+    cache_key: _DiscoveryCacheKey | None = None
+    if feature_filter is None:
+        cache_key = (package_tuple, module_tuple, include_tuple, exclude_tuple)
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
+    discovered: dict[int, _ComponentT] = {}
+    feature_packages = discover_feature_packages(
+        package_tuple, include_features=include_tuple, exclude_features=exclude_tuple, feature_filter=feature_filter
+    )
+    for feature_package in feature_packages:
+        for module_name in module_tuple:
+            for module in _iter_module_tree(f"{feature_package}.{module_name}"):
+                for component in find_in_module(module):
+                    discovered.setdefault(id(component), component)
+
+    result = list(discovered.values())
+    if cache_key is not None:
+        cache[cache_key] = result
+    return list(result)
+
+
+def _load_queues_discovery() -> tuple[ModuleType, Callable[..., Iterable[str]]]:
     try:
         queues = importlib.import_module("litestar_queues")
     except ModuleNotFoundError as exc:
-        if exc.name == "litestar_queues":
+        if is_requested_module_missing("litestar_queues", exc):
             msg = "Task discovery requires the optional 'litestar-autowire[queues]' dependency."
             raise RuntimeError(msg) from exc
         raise
@@ -124,150 +280,122 @@ def discover_queue_tasks(
     if discover_tasks is None:
         msg = "The installed 'litestar_queues' package does not expose discover_tasks()."
         raise RuntimeError(msg)
+    return queues, cast("Callable[..., Iterable[str]]", discover_tasks)
 
-    task_names: set[str] = set()
-    for package_name in packages:
+
+def _root_task_packages(
+    feature_packages: tuple[str, ...],
+    root_packages: tuple[str, ...],
+    module_names: tuple[str, ...],
+    exclude_set: frozenset[str],
+) -> list[str]:
+    """Return the task modules that sit directly under a selected root package.
+
+    ``litestar_queues.discover_tasks`` walks a whole package, so root task
+    modules are loaded one by one to keep excluded sibling features unimported.
+    """
+    task_packages: list[str] = []
+    for root_package in root_packages:
+        if root_package not in feature_packages:
+            continue
         for module_name in module_names:
-            discovered = discover_tasks(package_name, subpackage=module_name, force_reload=force_reload)
-            task_names.update(discovered)
-    return tuple(sorted(task_names))
-
-
-def discover_feature_packages(packages: tuple[str, ...] | list[str]) -> tuple[str, ...]:
-    """Discover configured package roots and their direct feature child packages."""
-    discovered: list[str] = []
-    seen: set[str] = set()
-    for package_name in packages:
-        for feature_package in _iter_feature_packages(package_name):
-            if feature_package in seen:
+            module_path = f"{root_package}.{module_name}"
+            if module_name in exclude_set or module_path in exclude_set:
                 continue
-            seen.add(feature_package)
-            discovered.append(feature_package)
-    return tuple(discovered)
+            if importlib.util.find_spec(module_path) is not None:
+                task_packages.append(module_path)
+    return task_packages
 
 
-def _iter_feature_packages(package_name: str) -> list[str]:
+def _load_queue_task_module(queues: ModuleType, module_path: str, *, force_reload: bool) -> Iterable[str]:
+    load_task_modules = getattr(queues, "load_task_modules", None)
+    get_task_registry = getattr(queues, "get_task_registry", None)
+    if load_task_modules is None or get_task_registry is None:
+        msg = "Filtered root task discovery requires 'litestar_queues.load_task_modules' and 'get_task_registry'."
+        raise RuntimeError(msg)
+    load_task_modules((module_path,), force_reload=force_reload)
+    return cast("Mapping[str, Any]", get_task_registry()).keys()
+
+
+def _is_feature_selected(
+    candidate: str,
+    *,
+    root_name: str,
+    include_set: frozenset[str] | None,
+    exclude_set: frozenset[str],
+    feature_filter: FeatureFilter | None,
+) -> bool:
+    if candidate == root_name:
+        if candidate in exclude_set:
+            return False
+        if include_set is not None:
+            return candidate in include_set
+        return feature_filter is None
+
+    child_name = candidate.removeprefix(f"{root_name}.")
+    if child_name in exclude_set or candidate in exclude_set:
+        return False
+    if include_set is not None and child_name not in include_set and candidate not in include_set:
+        return False
+    return feature_filter is None or bool(feature_filter(child_name))
+
+
+def _iter_feature_packages(package_name: str) -> tuple[str, ...]:
     cached = _feature_package_cache.get(package_name)
     if cached is not None:
-        return list(cached)
+        return cached
 
     try:
         root = importlib.import_module(package_name)
     except ModuleNotFoundError as exc:
-        if _is_requested_module_missing(package_name, exc):
+        if is_requested_module_missing(package_name, exc):
             logger.warning("Autowire package not found: %s", package_name)
             _feature_package_cache[package_name] = ()
-            return []
+            return ()
         raise
 
-    root_paths = getattr(root, "__path__", None)
-    if root_paths is None:
+    if getattr(root, "__path__", None) is None:
         logger.warning("Autowire package has no __path__: %s", package_name)
         _feature_package_cache[package_name] = ()
-        return []
+        return ()
 
-    feature_packages = _find_feature_packages(root.__name__, tuple(str(path) for path in root_paths))
-    _feature_package_cache[package_name] = tuple(feature_packages)
-    return list(feature_packages)
-
-
-def _find_feature_packages(root_name: str, root_paths: tuple[str, ...]) -> list[str]:
-    feature_packages = [root_name]
-    seen = {root_name}
-
-    def add_package(module_name: str) -> None:
-        if module_name in seen:
-            return
-        seen.add(module_name)
-        feature_packages.append(module_name)
-
-    for _, module_name, is_package in pkgutil.iter_modules(root_paths, prefix=f"{root_name}."):
-        if is_package:
-            add_package(module_name)
-
-    for root_path in root_paths:
-        try:
-            child_paths = sorted(Path(root_path).iterdir(), key=lambda path: path.name)
-        except OSError:
-            continue
-        for child_path in child_paths:
-            if not _is_feature_directory(child_path):
-                continue
-            add_package(f"{root_name}.{child_path.name}")
-
+    children = _child_modules(root)
+    feature_packages = (root.__name__, *(name for name in sorted(children) if children[name]))
+    _feature_package_cache[package_name] = feature_packages
     return feature_packages
 
 
-def _is_feature_directory(path: Path) -> bool:
-    return path.is_dir() and not path.name.startswith(("_", "."))
+def _child_modules(package: ModuleType) -> dict[str, bool]:
+    """Map each direct child module name of ``package`` to whether it is a package.
 
+    Regular modules and packages come from ``pkgutil.iter_modules``. Directories
+    without ``__init__.py`` are added as namespace packages unless their name
+    starts with ``_`` or ``.`` or cannot be imported as a dotted path.
+    """
+    package_paths = [str(path) for path in package.__path__]
+    prefix = f"{package.__name__}."
+    children = {name: is_package for _, name, is_package in pkgutil.iter_modules(package_paths, prefix=prefix)}
 
-def _discover_controllers_in_module_path(module_path: str) -> list[type[Controller]]:
-    module = _import_optional_module(module_path)
-    if module is None:
-        return []
-
-    controllers: list[type[Controller]] = []
-    if hasattr(module, "__path__"):
-        for _, child_name, is_package in pkgutil.walk_packages(module.__path__, prefix=f"{module.__name__}."):
-            if is_package:
-                continue
-            child_module = _import_optional_module(child_name)
-            if child_module is not None:
-                controllers.extend(find_controllers_in_module(child_module))
-    controllers.extend(find_controllers_in_module(module))
-    return controllers
-
-
-def _discover_listeners_in_module_path(module_path: str) -> list[EventListener]:
-    module = _import_optional_module(module_path)
-    if module is None:
-        return []
-
-    listeners: list[EventListener] = []
-    if hasattr(module, "__path__"):
-        for _, child_name, is_package in pkgutil.walk_packages(module.__path__, prefix=f"{module.__name__}."):
-            if is_package:
-                continue
-            child_module = _import_optional_module(child_name)
-            if child_module is not None:
-                listeners.extend(find_listeners_in_module(child_module))
-    listeners.extend(find_listeners_in_module(module))
-    return listeners
-
-
-def _import_optional_module(module_path: str) -> ModuleType | None:
-    if module_path in _module_import_cache:
-        return _module_import_cache[module_path]
-
-    try:
-        module = importlib.import_module(module_path)
-    except ModuleNotFoundError as exc:
-        if _is_requested_module_missing(module_path, exc):
-            _module_import_cache[module_path] = None
-            return None
-        raise
-    _module_import_cache[module_path] = module
-    return module
-
-
-def import_optional_module(module_path: str) -> ModuleType | None:
-    """Import an optional module without hiding dependency import failures."""
-    return _import_optional_module(module_path)
-
-
-def _is_requested_module_missing(module_path: str, exc: ModuleNotFoundError) -> bool:
-    missing_name = exc.name or ""
-    return module_path == missing_name or module_path.startswith(f"{missing_name}.")
-
-
-def _dedupe(items: list[Any]) -> list[Any]:
-    seen: set[int] = set()
-    result: list[Any] = []
-    for item in items:
-        key = id(item)
-        if key in seen:
+    for package_path in package_paths:
+        try:
+            child_paths = list(Path(package_path).iterdir())
+        except OSError:
             continue
-        seen.add(key)
-        result.append(item)
-    return result
+        for child_path in child_paths:
+            name = child_path.name
+            if child_path.is_dir() and not name.startswith(("_", ".")) and "." not in name:
+                children.setdefault(f"{prefix}{name}", True)
+    return children
+
+
+def _iter_module_tree(module_path: str) -> list[ModuleType]:
+    module = import_optional_module(module_path)
+    if module is None:
+        return []
+
+    modules: list[ModuleType] = []
+    if getattr(module, "__path__", None) is not None:
+        for child_name in sorted(_child_modules(module)):
+            modules.extend(_iter_module_tree(child_name))
+    modules.append(module)
+    return modules

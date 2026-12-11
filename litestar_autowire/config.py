@@ -4,9 +4,16 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from litestar_autowire.integrations import AutowireIntegration, AutowireIntegrationsInput, normalize_integrations
+from litestar_autowire._internal import normalize_optional_str_tuple, normalize_str_tuple, validate_feature_filter
+from litestar_autowire.discovery import FeatureFilter, discover_feature_packages, discover_queue_tasks
+from litestar_autowire.integrations import (
+    SUPPORTED_INTEGRATIONS,
+    AutowireIntegration,
+    AutowireIntegrationsInput,
+    normalize_integrations,
+)
 
-SUPPORTED_INTEGRATIONS = frozenset({"dishka", "queues"})
+__all__ = ("SUPPORTED_INTEGRATIONS", "AutowireConfig")
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -21,6 +28,14 @@ class AutowireConfig:
             objects. Supported built-in values are ``"dishka"`` to wrap
             discovered controllers in Dishka's Litestar router and ``"queues"``
             to import task modules with ``litestar_queues.discover_tasks``.
+        include_features: Optional allowlist of child feature package names (or
+            full dotted package paths) to include before import. When set, only
+            matching feature packages are discovered.
+        exclude_features: Child feature package names (or full dotted package
+            paths) to skip before import. Takes precedence over
+            ``include_features``.
+        feature_filter: Optional callable receiving each discovered child
+            feature name and returning whether that feature should be imported.
         discover_controllers: Register discovered ``Controller`` subclasses.
         discover_listeners: Register discovered Litestar event listeners.
         controller_modules: Submodule names that may contain controllers.
@@ -33,6 +48,12 @@ class AutowireConfig:
         force_reload_tasks: Re-import task modules already loaded by
             ``litestar_queues``.
         log_discovered: Emit startup logs summarizing discovered components.
+        detect_integrations: Enable built-in integrations the application
+            already uses without listing them. ``"dishka"`` is detected when a
+            discovered controller handler declares ``FromDishka`` parameters
+            and ``"queues"`` when the ``litestar_queues`` plugin is registered
+            on the application. Listed integrations and an explicit
+            ``router_class`` always take precedence.
     """
 
     domain_packages: tuple[str, ...] = ()
@@ -47,12 +68,19 @@ class AutowireConfig:
     after_response: Any | None = None
     force_reload_tasks: bool = False
     log_discovered: bool = True
+    include_features: tuple[str, ...] | None = None
+    exclude_features: tuple[str, ...] = ()
+    feature_filter: FeatureFilter | None = None
+    detect_integrations: bool = True
 
     def __init__(
         self,
         *,
         domain_packages: Iterable[str] | str = (),
         integrations: AutowireIntegrationsInput = (),
+        include_features: Iterable[str] | str | None = None,
+        exclude_features: Iterable[str] | str = (),
+        feature_filter: FeatureFilter | None = None,
         discover_controllers: bool = True,
         discover_listeners: bool = True,
         controller_modules: Iterable[str] | str = ("controllers", "routes", "controller", "route"),
@@ -63,6 +91,7 @@ class AutowireConfig:
         after_response: Any | None = None,
         force_reload_tasks: bool = False,
         log_discovered: bool = True,
+        detect_integrations: bool = True,
         extensions: Any | None = None,
     ) -> None:
         """Initialize and normalize discovery configuration."""
@@ -70,25 +99,57 @@ class AutowireConfig:
             msg = "AutowireConfig.extensions was renamed to integrations. Use integrations=[...]."
             raise TypeError(msg)
 
-        object.__setattr__(self, "domain_packages", _as_tuple(domain_packages))
+        validate_feature_filter(feature_filter)
+
+        object.__setattr__(self, "domain_packages", normalize_str_tuple(domain_packages))
         object.__setattr__(self, "integrations", normalize_integrations(integrations))
+        object.__setattr__(self, "include_features", normalize_optional_str_tuple(include_features))
+        object.__setattr__(self, "exclude_features", normalize_str_tuple(exclude_features))
+        object.__setattr__(self, "feature_filter", feature_filter)
         object.__setattr__(self, "discover_controllers", discover_controllers)
         object.__setattr__(self, "discover_listeners", discover_listeners)
-        object.__setattr__(self, "controller_modules", _as_tuple(controller_modules))
-        object.__setattr__(self, "listener_modules", _as_tuple(listener_modules))
-        object.__setattr__(self, "task_modules", _as_tuple(task_modules))
+        object.__setattr__(self, "controller_modules", normalize_str_tuple(controller_modules))
+        object.__setattr__(self, "listener_modules", normalize_str_tuple(listener_modules))
+        object.__setattr__(self, "task_modules", normalize_str_tuple(task_modules))
         object.__setattr__(self, "router_class", router_class)
         object.__setattr__(self, "before_request", before_request)
         object.__setattr__(self, "after_response", after_response)
         object.__setattr__(self, "force_reload_tasks", force_reload_tasks)
         object.__setattr__(self, "log_discovered", log_discovered)
+        object.__setattr__(self, "detect_integrations", detect_integrations)
 
     def integration_enabled(self, name: str) -> bool:
         """Return whether an integration with ``name`` is enabled."""
         return any(integration.name == name for integration in self.integrations)
 
+    def resolve_feature_packages(self) -> tuple[str, ...]:
+        """Return the feature packages selected by this configuration.
 
-def _as_tuple(value: Iterable[str] | str) -> tuple[str, ...]:
-    if isinstance(value, str):
-        return (value,)
-    return tuple(value)
+        Worker and command-line processes can call this to walk the same
+        packages the plugin uses without building an application.
+        """
+        return discover_feature_packages(
+            self.domain_packages,
+            include_features=self.include_features,
+            exclude_features=self.exclude_features,
+            feature_filter=self.feature_filter,
+        )
+
+    def load_queue_tasks(self) -> tuple[str, ...]:
+        """Import ``litestar_queues`` task modules selected by this configuration.
+
+        Uses the configured domain packages, task modules, feature filters, and
+        reload setting, so a worker process registers the same tasks as the
+        application.
+
+        Returns:
+            A sorted tuple of registered task names reported by ``litestar_queues``.
+        """
+        return discover_queue_tasks(
+            self.domain_packages,
+            self.task_modules,
+            force_reload=self.force_reload_tasks,
+            include_features=self.include_features,
+            exclude_features=self.exclude_features,
+            feature_filter=self.feature_filter,
+        )
