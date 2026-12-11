@@ -83,7 +83,6 @@ __all__ = ("setup",)
 html_theme_options: "dict[str, Any]" = {
     "github_url": "https://github.com/cofin/litestar-autowire",
     "discord_url": "https://discord.gg/litestar",
-    "discussion_url": "https://github.com/cofin/litestar-autowire/discussions",
     "navigation_with_keys": True,
     "globaltoc_expand_depth": 0,
     "accent_color": "amber",
@@ -125,9 +124,9 @@ html_theme_options: "dict[str, Any]" = {
                     "summary": "Ask questions in the Litestar community.",
                 },
                 {
-                    "title": "GitHub Discussions",
-                    "url": "https://github.com/cofin/litestar-autowire/discussions",
-                    "summary": "Discuss usage, design, and support topics on GitHub.",
+                    "title": "GitHub Issues",
+                    "url": "https://github.com/cofin/litestar-autowire/issues",
+                    "summary": "Report bugs and request features on GitHub.",
                 },
             ],
         },
