@@ -42,9 +42,8 @@ queues = ["litestar-queues>=0.1.0"]
 Changelog = "https://cofin.github.io/litestar-autowire/changelog.html"
 Discord = "https://discord.gg/litestar"
 Documentation = "https://cofin.github.io/litestar-autowire/"
-Funding = "https://github.com/sponsors/cofin"
 Homepage = "https://cofin.github.io/litestar-autowire/"
-Issue = "https://github.com/cofin/litestar-autowire/issues/"
+Issues = "https://github.com/cofin/litestar-autowire/issues"
 Source = "https://github.com/cofin/litestar-autowire"
 
 [tool.hatch.build.targets.sdist]
