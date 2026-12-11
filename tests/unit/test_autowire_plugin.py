@@ -1,6 +1,7 @@
 """Tests for the public Autowire plugin contract."""
 
 import importlib
+import importlib.metadata
 import logging
 import sys
 from pathlib import Path
@@ -10,8 +11,9 @@ from typing import Any, cast
 
 import pytest
 from litestar import Controller, Litestar, Request, Router, get
+from litestar.config.app import AppConfig
 from litestar.events import listener
-from litestar.logging.config import LoggingConfig
+from litestar.plugins import InitPlugin
 from litestar.testing import TestClient
 
 from litestar_autowire import (
@@ -31,6 +33,19 @@ from litestar_autowire import (
     find_listeners_in_module,
 )
 from litestar_autowire.integrations import resolve_dotted_callable
+
+
+def _logging_kwargs() -> dict[str, Any]:
+    """Return app kwargs that keep the root logger untouched where Litestar supports it."""
+    try:
+        logging_config = importlib.import_module("litestar.logging.config")
+    except ImportError:
+        return {}
+    return {"logging_config": logging_config.LoggingConfig(configure_root_logger=False)}
+
+
+LOGGING_KWARGS = _logging_kwargs()
+LITESTAR_MAJOR = int(importlib.metadata.version("litestar").partition(".")[0])
 
 
 def _write(path: Path, content: str = "") -> None:
@@ -581,7 +596,7 @@ def test_autowire_plugin_runs_custom_integrations_and_logs_post_integration_coun
 
     with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
         app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(
@@ -760,7 +775,7 @@ def test_autowire_plugin_logs_loaded_domains_and_respects_log_discovered_flag(
 
     with caplog.at_level(logging.DEBUG, logger="litestar_autowire.plugin"):
         app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(AutowireConfig(domain_packages=("example_app.features",), discover_listeners=False))
             ],
@@ -781,7 +796,7 @@ def test_autowire_plugin_logs_loaded_domains_and_respects_log_discovered_flag(
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger="litestar_autowire.plugin"):
         silent_app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(
@@ -815,7 +830,7 @@ def test_autowire_plugin_domain_inventory_uses_longest_prefix_match(
 
     with caplog.at_level(logging.DEBUG, logger="litestar_autowire.plugin"):
         app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(domain_packages=("nested_app", "nested_app.domains"), discover_listeners=False)
@@ -856,7 +871,7 @@ def test_autowire_plugin_logs_loader_task_count_on_startup(
 
     with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
         app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(
@@ -921,7 +936,7 @@ def test_autowire_plugin_can_discover_litestar_queue_tasks(
 
     with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
         app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(
@@ -1266,7 +1281,7 @@ def test_autowire_loader_ignores_bool_return_values(
 
     with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
         app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(
@@ -1308,7 +1323,7 @@ def test_custom_integration_components_register_when_builtin_discovery_disabled(
 
     with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
         app = Litestar(
-            logging_config=LoggingConfig(configure_root_logger=False),
+            **LOGGING_KWARGS,
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(
@@ -1464,3 +1479,387 @@ def test_plugin_evaluates_feature_filter_once_per_feature_across_all_discovery_p
 
     assert filter_calls == ["accounts", "billing"]
     assert queue_calls == ["example_app.features.accounts"]
+
+
+DISHKA_MARKER_SOURCE = """
+from typing import Annotated
+
+from litestar import Controller, get
+
+
+class _Marker:
+    pass
+
+
+_Marker.__module__ = "dishka.entities.key"
+FromDishka = Annotated[int, _Marker()]
+
+
+def mark_injected(fn):
+    fn.__dishka_injected__ = True
+    return fn
+"""
+
+DISHKA_OBJECT_ANNOTATION_CONTROLLER = (
+    DISHKA_MARKER_SOURCE
+    + """
+
+class AccountController(Controller):
+    path = "/accounts"
+
+    @get("/")
+    async def list_accounts(self, dep: FromDishka = 1) -> dict[str, int]:
+        return {"dep": dep}
+"""
+)
+
+DISHKA_STRING_ANNOTATION_CONTROLLER = (
+    "from __future__ import annotations\n"
+    + DISHKA_MARKER_SOURCE
+    + """
+
+class AccountController(Controller):
+    path = "/accounts"
+
+    @get("/")
+    async def list_accounts(self, dep: FromDishka = 1) -> dict[str, int]:
+        return {"dep": dep}
+"""
+)
+
+DISHKA_INHERITED_HANDLER_CONTROLLER = (
+    DISHKA_MARKER_SOURCE
+    + """
+
+class _BaseController(Controller):
+    @get("/")
+    async def list_accounts(self, dep: FromDishka = 1) -> dict[str, int]:
+        return {"dep": dep}
+
+
+class AccountController(_BaseController):
+    path = "/accounts"
+"""
+)
+
+DISHKA_INJECTED_HANDLER_CONTROLLER = (
+    DISHKA_MARKER_SOURCE
+    + """
+
+class AccountController(Controller):
+    path = "/accounts"
+
+    @get("/")
+    @mark_injected
+    async def list_accounts(self, dep: FromDishka = 1) -> dict[str, int]:
+        return {"dep": dep}
+"""
+)
+
+PLAIN_CONTROLLER = (
+    DISHKA_MARKER_SOURCE
+    + """
+
+class AccountController(Controller):
+    path = "/accounts"
+
+    @get("/")
+    async def list_accounts(self, dep: Annotated[int, "plain"] = 1) -> dict[str, int]:
+        return {"dep": dep}
+"""
+)
+
+
+def _install_recording_dishka_router(monkeypatch: Any) -> list[str]:
+    router_uses: list[str] = []
+
+    class RecordingDishkaRouter(Router):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            router_uses.append("dishka")
+            cast("Any", super()).__init__(*args, **kwargs)
+
+    fake_litestar = ModuleType("dishka.integrations.litestar")
+    fake_litestar.DishkaRouter = RecordingDishkaRouter  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "dishka", ModuleType("dishka"))
+    monkeypatch.setitem(sys.modules, "dishka.integrations", ModuleType("dishka.integrations"))
+    monkeypatch.setitem(sys.modules, "dishka.integrations.litestar", fake_litestar)
+    return router_uses
+
+
+def _run_startup_hooks(app_config: AppConfig) -> None:
+    for hook in app_config.on_startup:
+        cast("Any", hook)()
+
+
+@pytest.mark.parametrize(
+    "controller_source",
+    [
+        pytest.param(DISHKA_OBJECT_ANNOTATION_CONTROLLER, id="annotated-marker"),
+        pytest.param(DISHKA_STRING_ANNOTATION_CONTROLLER, id="string-annotation"),
+        pytest.param(DISHKA_INHERITED_HANDLER_CONTROLLER, id="inherited-handler"),
+    ],
+)
+def test_dishka_integration_is_detected_from_handler_annotations(
+    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture, controller_source: str
+) -> None:
+    _create_package(tmp_path, monkeypatch)
+    (tmp_path / "example_app" / "features" / "accounts" / "controllers.py").write_text(
+        controller_source, encoding="utf-8"
+    )
+    router_uses = _install_recording_dishka_router(monkeypatch)
+    plugin = AutowirePlugin(AutowireConfig(domain_packages=("example_app.features",)))
+
+    with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
+        app_config = plugin.on_app_init(AppConfig())
+        _run_startup_hooks(app_config)
+
+    assert router_uses == ["dishka"]
+    assert [type(handler).__name__ for handler in app_config.route_handlers] == ["RecordingDishkaRouter"]
+    assert "Autowire detected integrations: dishka" in [record.message for record in caplog.records]
+
+
+@pytest.mark.parametrize(
+    ("controller_source", "config_kwargs", "dishka_imported", "expected_handler"),
+    [
+        pytest.param(
+            DISHKA_OBJECT_ANNOTATION_CONTROLLER,
+            {"detect_integrations": False},
+            True,
+            "AccountController",
+            id="opted-out",
+        ),
+        pytest.param(
+            DISHKA_OBJECT_ANNOTATION_CONTROLLER, {"router_class": Router}, True, "Router", id="explicit-router"
+        ),
+        pytest.param(DISHKA_OBJECT_ANNOTATION_CONTROLLER, {}, False, "AccountController", id="dishka-not-imported"),
+        pytest.param(DISHKA_INJECTED_HANDLER_CONTROLLER, {}, True, "AccountController", id="already-injected"),
+        pytest.param(PLAIN_CONTROLLER, {}, True, "AccountController", id="no-dishka-annotations"),
+    ],
+)
+def test_dishka_integration_is_not_detected_without_a_clear_signal(
+    tmp_path: Path,
+    *,
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+    controller_source: str,
+    config_kwargs: dict[str, Any],
+    dishka_imported: bool,
+    expected_handler: str,
+) -> None:
+    _create_package(tmp_path, monkeypatch)
+    (tmp_path / "example_app" / "features" / "accounts" / "controllers.py").write_text(
+        controller_source, encoding="utf-8"
+    )
+    router_uses = _install_recording_dishka_router(monkeypatch)
+    if not dishka_imported:
+        monkeypatch.delitem(sys.modules, "dishka")
+    plugin = AutowirePlugin(AutowireConfig(domain_packages=("example_app.features",), **config_kwargs))
+
+    with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
+        app_config = plugin.on_app_init(AppConfig())
+        _run_startup_hooks(app_config)
+
+    assert router_uses == []
+    assert [getattr(handler, "__name__", type(handler).__name__) for handler in app_config.route_handlers] == [
+        expected_handler
+    ]
+    assert not any(record.message.startswith("Autowire detected integrations") for record in caplog.records)
+
+
+def test_dishka_detection_skips_handlers_with_unresolvable_annotations(tmp_path: Path, monkeypatch: Any) -> None:
+    _create_package(tmp_path, monkeypatch)
+    (tmp_path / "example_app" / "features" / "accounts" / "controllers.py").write_text(
+        DISHKA_OBJECT_ANNOTATION_CONTROLLER, encoding="utf-8"
+    )
+    _install_recording_dishka_router(monkeypatch)
+    config = AutowireConfig(domain_packages=("example_app.features",))
+    controllers = discover_controllers(config.domain_packages)
+
+    class UnresolvableAnnotations:
+        @property
+        def __annotations__(self) -> dict[str, Any]:  # type: ignore[override]
+            msg = "name 'Missing' is not defined"
+            raise NameError(msg)
+
+    context = AutowireContext(
+        app_config=cast("Any", None), config=config, feature_packages=(), controllers=controllers, listeners=[]
+    )
+    assert DishkaIntegration().detect(context) is True
+
+    handler: Any = vars(controllers[0])["list_accounts"]
+    monkeypatch.setattr(handler, "_fn" if hasattr(handler, "_fn") else "fn", UnresolvableAnnotations())
+    assert DishkaIntegration().detect(context) is False
+
+
+@pytest.mark.skipif(
+    LITESTAR_MAJOR >= 3, reason="Dishka's Litestar integration does not declare handler parameters for Litestar 3 yet."
+)
+def test_dishka_integration_is_detected_with_real_dishka_container(tmp_path: Path, monkeypatch: Any) -> None:
+    dishka = pytest.importorskip("dishka")
+    dishka_litestar = pytest.importorskip("dishka.integrations.litestar")
+    _create_package(tmp_path, monkeypatch)
+    _write(
+        tmp_path / "example_app" / "features" / "accounts" / "controllers.py",
+        """
+        from dishka import FromDishka
+        from litestar import Controller, get
+
+        class AccountController(Controller):
+            path = "/accounts"
+
+            @get("/")
+            async def list_accounts(self, greeting: FromDishka[str]) -> dict[str, str]:
+                return {"greeting": greeting}
+        """,
+    )
+
+    def provide_greeting() -> str:
+        return "hello"
+
+    provider = dishka.Provider(scope=dishka.Scope.REQUEST)
+    provider.provide(provide_greeting)
+    container = dishka.make_async_container(provider)
+
+    app = Litestar(
+        plugins=[AutowirePlugin(AutowireConfig(domain_packages=("example_app.features",)))],
+        on_shutdown=[container.close],
+    )
+    dishka_litestar.setup_dishka(container, app)
+    with TestClient(app=app) as client:
+        response = client.get("/accounts/")
+
+    assert response.status_code == 200
+    assert response.json() == {"greeting": "hello"}
+
+
+class _FakeQueuePlugin(InitPlugin):
+    def on_app_init(self, app_config: Any) -> Any:
+        return app_config
+
+
+_FakeQueuePlugin.__name__ = "QueuePlugin"
+_FakeQueuePlugin.__module__ = "litestar_queues.plugin"
+
+
+def _install_recording_queues(monkeypatch: Any) -> list[tuple[str, str, bool]]:
+    calls: list[tuple[str, str, bool]] = []
+    fake_litestar_queues = ModuleType("litestar_queues")
+
+    def discover_tasks(package: str, subpackage: str = "jobs", *, force_reload: bool = False) -> tuple[str, ...]:
+        calls.append((package, subpackage, force_reload))
+        return ("accounts.send_email",)
+
+    fake_litestar_queues.discover_tasks = discover_tasks  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "litestar_queues", fake_litestar_queues)
+    return calls
+
+
+@pytest.mark.parametrize("autowire_first", [True, False], ids=["autowire-first", "queues-first"])
+def test_queues_integration_is_detected_from_registered_queue_plugin(
+    tmp_path: Path, monkeypatch: Any, caplog: pytest.LogCaptureFixture, autowire_first: bool
+) -> None:
+    _create_package(tmp_path, monkeypatch)
+    calls = _install_recording_queues(monkeypatch)
+    autowire = AutowirePlugin(
+        AutowireConfig(domain_packages=("example_app.features",), discover_controllers=False, discover_listeners=False)
+    )
+    plugins = [autowire, _FakeQueuePlugin()] if autowire_first else [_FakeQueuePlugin(), autowire]
+
+    with caplog.at_level(logging.INFO, logger="litestar_autowire.plugin"):
+        app = Litestar(**LOGGING_KWARGS, plugins=plugins)
+        with TestClient(app=app):
+            pass
+
+    messages = [record.message for record in caplog.records]
+    assert calls == [("example_app.features", "jobs", False)]
+    assert "Autowire discovery complete: controllers=0 domains=0 listeners=0 tasks=1" in messages
+    assert "Autowire detected integrations: queues" in messages
+
+
+@pytest.mark.parametrize(
+    ("config_kwargs", "with_queue_plugin", "expected_calls"),
+    [
+        pytest.param({"detect_integrations": False}, True, [], id="opted-out"),
+        pytest.param({}, False, [], id="no-queue-plugin"),
+        pytest.param({"task_modules": ()}, True, [], id="no-task-modules"),
+        pytest.param(
+            {"domain_packages": ("example_app.features", "example_app.missing")}, True, [], id="unresolved-package"
+        ),
+        pytest.param({"domain_packages": ()}, True, [], id="no-domain-packages"),
+        pytest.param({"integrations": ["queues"]}, True, [("example_app.features", "jobs", False)], id="listed-once"),
+    ],
+)
+def test_queues_integration_detection_respects_configuration(
+    tmp_path: Path,
+    monkeypatch: Any,
+    config_kwargs: dict[str, Any],
+    with_queue_plugin: bool,
+    expected_calls: list[tuple[str, str, bool]],
+) -> None:
+    _create_package(tmp_path, monkeypatch)
+    calls = _install_recording_queues(monkeypatch)
+    merged_kwargs: dict[str, Any] = {
+        "domain_packages": ("example_app.features",),
+        "discover_controllers": False,
+        "discover_listeners": False,
+        **config_kwargs,
+    }
+    plugins: list[Any] = [AutowirePlugin(AutowireConfig(**merged_kwargs))]
+    if with_queue_plugin:
+        plugins.append(_FakeQueuePlugin())
+
+    Litestar(plugins=plugins)
+
+    assert calls == expected_calls
+
+
+@pytest.mark.parametrize(
+    ("include_features", "expected_fragments"),
+    [
+        pytest.param(["accounts", "billng"], ["billng", "available: accounts, billing"], id="misspelled"),
+        pytest.param(["accounts"], [], id="short-name"),
+        pytest.param(["example_app.features.billing"], [], id="dotted-path"),
+        pytest.param(["example_app.features"], [], id="root-package"),
+    ],
+)
+def test_plugin_warns_about_include_features_that_match_no_package(
+    tmp_path: Path,
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+    include_features: list[str],
+    expected_fragments: list[str],
+) -> None:
+    _create_package(tmp_path, monkeypatch, "accounts", "billing")
+
+    with caplog.at_level(logging.WARNING, logger="litestar_autowire.plugin"):
+        Litestar(
+            plugins=[
+                AutowirePlugin(
+                    AutowireConfig(
+                        domain_packages=("example_app.features",),
+                        include_features=include_features,
+                        discover_controllers=False,
+                        discover_listeners=False,
+                    )
+                )
+            ]
+        )
+
+    warnings = [record.message for record in caplog.records if "include_features matched no" in record.message]
+    assert len(warnings) == (1 if expected_fragments else 0)
+    assert all(fragment in warnings[0] for fragment in expected_fragments)
+
+
+def test_config_resolves_feature_packages_and_loads_queue_tasks_without_an_app(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _create_package(tmp_path, monkeypatch, "accounts", "billing")
+    calls = _install_recording_queues(monkeypatch)
+    config = AutowireConfig(
+        domain_packages=("example_app.features",), exclude_features=("billing",), force_reload_tasks=True
+    )
+
+    assert config.resolve_feature_packages() == ("example_app.features", "example_app.features.accounts")
+    assert config.load_queue_tasks() == ("accounts.send_email",)
+    assert calls == [("example_app.features.accounts", "jobs", True)]
+    assert "example_app.features.billing" not in sys.modules

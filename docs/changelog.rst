@@ -13,6 +13,16 @@ Added
   packages are skipped before import across controller, listener, ``"queues"``,
   and ``AutowireLoader`` discovery.
 - Exports ``FeatureFilter`` from ``litestar_autowire``.
+- Adds ``AutowireConfig.detect_integrations`` (on by default). The ``"dishka"``
+  integration is enabled when a discovered controller handler declares
+  ``FromDishka[...]`` parameters, and ``"queues"`` when the ``litestar_queues``
+  ``QueuePlugin`` is registered on the application. Listed integrations and an
+  explicit ``router_class`` take precedence, and detected integrations are named
+  in the startup log.
+- Adds ``AutowireConfig.resolve_feature_packages()`` and
+  ``AutowireConfig.load_queue_tasks()`` so worker and command-line processes can
+  reuse the application's discovery configuration without building an app.
+- Logs a warning when an ``include_features`` name matches no feature package.
 
 Changed
 -------
@@ -29,6 +39,7 @@ Changed
 - Registers controllers and listeners that integrations add to
   ``AutowireContext`` even when built-in controller or listener discovery is
   disabled.
+- ``AutowirePlugin`` now subclasses ``litestar.plugins.InitPlugin``.
 - Pins GitHub Actions workflows to commit SHAs, adds an isolated base-install
   CI check without optional extras, splits release build verification ahead of
   manual publish approval, and refreshes locked dependencies.

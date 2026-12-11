@@ -118,7 +118,9 @@ feature name and returning a boolean:
     )
 
 The same filter applies to controller discovery, listener discovery, the
-``"queues"`` integration, and custom ``AutowireLoader`` integrations.
+``"queues"`` integration, and custom ``AutowireLoader`` integrations. An
+``include_features`` name that matches no feature package logs a warning listing
+the available names.
 
 Optional Integrations
 =====================
@@ -132,15 +134,71 @@ Built-in integrations use string aliases:
         integrations=["dishka", "queues"],
     )
 
-``dishka`` wraps discovered controllers in Dishka's Litestar router. Dishka is
-not enabled merely because it is installed; configure Dishka separately with
-``setup_dishka(...)``.
+``dishka`` wraps discovered controllers in Dishka's Litestar router. Configure
+Dishka separately with ``setup_dishka(...)``.
 
 ``queues`` imports task modules with ``litestar_queues.discover_tasks``.
 Litestar Queues still owns queue configuration, execution, workers, schedules,
 and task results.
 
 Unknown string aliases raise ``ValueError``.
+
+Integration Detection
+---------------------
+
+Listing built-in integrations is optional. Autowire enables one when the
+application already uses it:
+
+.. list-table::
+    :header-rows: 1
+
+    * - Integration
+      - Enabled when
+    * - ``dishka``
+      - A discovered controller handler declares a ``FromDishka[...]``
+        parameter and no ``router_class`` is set. Dishka being installed is not
+        enough, and handlers already wrapped with Dishka's ``inject`` decorator
+        are left alone.
+    * - ``queues``
+      - ``QueuePlugin`` from ``litestar_queues`` is registered on the
+        application and every configured domain package resolves.
+
+Detected integrations behave exactly like listed ones and are named in the
+startup log. Listed integrations and an explicit ``router_class`` always take
+precedence. Set ``detect_integrations=False`` to enable integrations only by
+listing them.
+
+Plugin Order
+============
+
+``AutowirePlugin`` works in any position in ``plugins=[...]``. Plugins that read
+route handlers while the application is being configured only see discovered
+controllers when ``AutowirePlugin`` is listed before them, so listing it first
+is a good default. Queue plugin detection does not depend on order.
+
+Workers and Commands
+====================
+
+Worker and command-line processes that do not build the Litestar application
+can reuse the same configuration object:
+
+.. code-block:: python
+
+    from litestar_autowire import AutowireConfig
+
+    autowire = AutowireConfig(
+        domain_packages=["my_app.domains"],
+        exclude_features=("legacy",),
+    )
+
+    task_names = autowire.load_queue_tasks()
+    feature_packages = autowire.resolve_feature_packages()
+
+``load_queue_tasks()`` imports the same task modules as the ``queues``
+integration, using the configured task modules, feature filters, and reload
+setting. ``resolve_feature_packages()`` returns the selected feature packages
+for custom loaders. Calling ``litestar_queues.discover_tasks`` directly walks
+the whole package and does not apply feature filters.
 
 Autowire Loader
 ===============

@@ -1,12 +1,15 @@
 """Integration objects for Litestar Autowire."""
 
 import importlib
-from collections.abc import Callable, Iterable
+import sys
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeGuard, cast
+from typing import TYPE_CHECKING, Annotated, Any, Protocol, TypeAlias, TypeGuard, cast, get_origin
+
+from litestar.handlers import BaseRouteHandler
 
 from litestar_autowire._internal import is_requested_module_missing, normalize_str_tuple
-from litestar_autowire.discovery import discover_queue_tasks, import_optional_module
+from litestar_autowire.discovery import discover_feature_packages, discover_queue_tasks, import_optional_module
 
 if TYPE_CHECKING:
     from litestar import Controller
@@ -27,6 +30,7 @@ __all__ = (
     "AutowireLoaderCallable",
     "DishkaIntegration",
     "QueuesIntegration",
+    "detect_integrations",
     "normalize_integrations",
     "resolve_dotted_callable",
 )
@@ -130,6 +134,22 @@ class DishkaIntegration:
 
     name: str = field(default="dishka", init=False)
 
+    def detect(self, context: AutowireContext) -> bool:
+        """Return whether discovered controllers ask Dishka for dependencies.
+
+        Detection reads handler annotations only and never imports Dishka. It
+        stays off when a router class is already chosen, when Dishka has not
+        been imported by the application, and for handlers that were already
+        wrapped with Dishka's ``inject`` decorator.
+        """
+        if context.router_class is not None or "dishka" not in sys.modules:
+            return False
+        return any(
+            self._requests_injection(handler)
+            for controller in context.controllers
+            for handler in self._route_handlers(controller)
+        )
+
     def on_autowire(self, context: AutowireContext) -> None:
         """Resolve and apply Dishka's router class."""
         if context.router_class is not None:
@@ -143,12 +163,44 @@ class DishkaIntegration:
             raise
         context.router_class = cast("type[Any]", litestar_integration.DishkaRouter)
 
+    @staticmethod
+    def _route_handlers(controller: "type[Controller]") -> Iterator[BaseRouteHandler]:
+        for klass in controller.__mro__:
+            for value in vars(klass).values():
+                if isinstance(value, BaseRouteHandler):
+                    yield value
+
+    @staticmethod
+    def _requests_injection(handler: BaseRouteHandler) -> bool:
+        fn = getattr(handler, "fn", None)
+        if fn is None or getattr(fn, "__dishka_injected__", False):
+            return False
+        try:
+            annotations = tuple(getattr(fn, "__annotations__", {}).values())
+        except NameError:
+            return False
+        return any(_is_dishka_annotation(annotation) for annotation in annotations)
+
 
 @dataclass(frozen=True, slots=True)
 class QueuesIntegration:
     """Discover Litestar Queues task modules."""
 
     name: str = field(default="queues", init=False)
+
+    def detect(self, context: AutowireContext) -> bool:
+        """Return whether the application registers the Litestar Queues plugin.
+
+        Detection stays off when no domain or task modules are configured and
+        when any configured domain package cannot be resolved, so a detected
+        integration never fails on a package the plugin already warned about.
+        """
+        config = context.config
+        if not config.domain_packages or not config.task_modules:
+            return False
+        if not all(discover_feature_packages(package_name) for package_name in config.domain_packages):
+            return False
+        return any(self._is_queue_plugin(plugin) for plugin in context.app_config.plugins)
 
     def on_autowire(self, context: AutowireContext) -> None:
         """Import task modules through ``litestar_queues.discover_tasks``."""
@@ -168,6 +220,13 @@ class QueuesIntegration:
         )
         context.task_names.update(task_names)
 
+    @staticmethod
+    def _is_queue_plugin(plugin: object) -> bool:
+        return any(
+            klass.__name__ == "QueuePlugin" and klass.__module__.partition(".")[0] == "litestar_queues"
+            for klass in type(plugin).__mro__
+        )
+
 
 BUILTIN_INTEGRATIONS: dict[str, Callable[[], AutowireIntegration]] = {
     "dishka": DishkaIntegration,
@@ -175,6 +234,22 @@ BUILTIN_INTEGRATIONS: dict[str, Callable[[], AutowireIntegration]] = {
 }
 SUPPORTED_INTEGRATIONS = frozenset(BUILTIN_INTEGRATIONS)
 BUILTIN_INTEGRATION_TYPES = (DishkaIntegration, QueuesIntegration)
+
+
+def detect_integrations(context: AutowireContext) -> tuple[AutowireIntegration, ...]:
+    """Return built-in integrations the application uses but did not list.
+
+    Integrations already named in ``context.config.integrations`` are skipped,
+    so listing one explicitly always takes precedence over detection.
+    """
+    detected: list[AutowireIntegration] = []
+    for integration_type in BUILTIN_INTEGRATION_TYPES:
+        integration = integration_type()
+        if context.config.integration_enabled(integration.name):
+            continue
+        if integration.detect(context):
+            detected.append(integration)
+    return tuple(detected)
 
 
 def normalize_integrations(value: AutowireIntegrationsInput) -> tuple[AutowireIntegration, ...]:
@@ -220,6 +295,15 @@ def resolve_dotted_callable(value: str) -> AutowireLoaderCallable:
         msg = f"Dotted callable {module_name}:{attribute_path} is not callable."
         raise TypeError(msg)
     return cast("AutowireLoaderCallable", target)
+
+
+def _is_dishka_annotation(annotation: object) -> bool:
+    if isinstance(annotation, str):
+        return "FromDishka" in annotation or "FromComponent" in annotation
+    if get_origin(annotation) is not Annotated:
+        return False
+    metadata = cast("tuple[object, ...]", getattr(annotation, "__metadata__", ()))
+    return any(type(item).__module__.partition(".")[0] == "dishka" for item in metadata)
 
 
 def _normalize_integration(integration: AutowireIntegrationInput) -> AutowireIntegration:

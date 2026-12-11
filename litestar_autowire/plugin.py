@@ -4,7 +4,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from litestar import Router
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 
 from litestar_autowire.config import AutowireConfig
 from litestar_autowire.discovery import (
@@ -13,7 +13,7 @@ from litestar_autowire.discovery import (
     discover_feature_packages,
     discover_listeners,
 )
-from litestar_autowire.integrations import AutowireContext
+from litestar_autowire.integrations import AutowireContext, detect_integrations
 
 if TYPE_CHECKING:
     from litestar import Controller
@@ -25,7 +25,7 @@ __all__ = ("AutowirePlugin",)
 logger = logging.getLogger(__name__)
 
 
-class AutowirePlugin(InitPluginProtocol):
+class AutowirePlugin(InitPlugin):
     """Discover and register Litestar components from configured domain packages."""
 
     __slots__ = ("config",)
@@ -50,6 +50,7 @@ class AutowirePlugin(InitPluginProtocol):
                 exclude_features=self.config.exclude_features,
                 feature_filter=feature_filter,
             )
+            self._warn_unmatched_include_features()
 
         controllers: list[type[Controller]] = []
         if self.config.domain_packages and self.config.discover_controllers:
@@ -81,6 +82,9 @@ class AutowirePlugin(InitPluginProtocol):
         )
         for integration in self.config.integrations:
             integration.on_autowire(context)
+        detected = detect_integrations(context) if self.config.detect_integrations else ()
+        for integration in detected:
+            integration.on_autowire(context)
 
         if context.controllers or (self.config.domain_packages and self.config.discover_controllers):
             self._register_controllers(context.app_config, context.controllers, context.router_class)
@@ -88,31 +92,41 @@ class AutowirePlugin(InitPluginProtocol):
             context.app_config.listeners.extend(context.listeners)
 
         if self.config.log_discovered:
-            controller_inventory = self._controller_inventory_by_domain(context.controllers)
-            self._defer_discovery_log(
-                context.app_config,
-                len(context.controllers),
-                controller_inventory,
-                len(context.listeners),
-                context.task_count,
-            )
+            self._defer_discovery_log(context, tuple(integration.name for integration in detected))
         return context.app_config
 
-    def _defer_discovery_log(
-        self,
-        app_config: "AppConfig",
-        controller_count: int,
-        controller_inventory: dict[str, list[str]],
-        listener_count: int,
-        task_count: int,
-    ) -> None:
-        startup_hooks = list(app_config.on_startup or [])
+    def _warn_unmatched_include_features(self) -> None:
+        """Warn about ``include_features`` entries that match no feature package."""
+        include_features = self.config.include_features
+        if not include_features:
+            return
+        known: set[str] = set()
+        for package_name in self.config.domain_packages:
+            for candidate in discover_feature_packages(package_name):
+                known.add(candidate)
+                known.add(candidate.removeprefix(f"{package_name}."))
+        unmatched = [name for name in include_features if name not in known]
+        if known and unmatched:
+            logger.warning(
+                "Autowire include_features matched no feature package: %s (available: %s)",
+                ", ".join(unmatched),
+                ", ".join(sorted(name for name in known if "." not in name)) or "none",
+            )
+
+    def _defer_discovery_log(self, context: AutowireContext, detected_integrations: tuple[str, ...]) -> None:
+        controller_count = len(context.controllers)
+        controller_inventory = self._controller_inventory_by_domain(context.controllers)
+        listener_count = len(context.listeners)
+        task_count = context.task_count
+        startup_hooks = list(context.app_config.on_startup or [])
 
         def log_autowire_discovery() -> None:
             self._log_discovery_summary(controller_count, controller_inventory, listener_count, task_count)
+            if detected_integrations:
+                logger.info("Autowire detected integrations: %s", ", ".join(detected_integrations))
 
         startup_hooks.append(log_autowire_discovery)
-        app_config.on_startup = startup_hooks
+        context.app_config.on_startup = startup_hooks
 
     def _log_discovery_summary(
         self, controller_count: int, controller_inventory: dict[str, list[str]], listener_count: int, task_count: int

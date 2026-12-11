@@ -92,6 +92,10 @@ Use string aliases for built-in integrations:
         integrations=["dishka", "queues"],
     )
 
+Listing them is optional: ``dishka`` is enabled when discovered handlers declare
+``FromDishka[...]`` parameters and ``queues`` when the Litestar Queues plugin is
+registered. Set ``detect_integrations=False`` to turn detection off.
+
 Unknown strings fail fast. Custom behavior belongs in integration objects passed
 to ``integrations``. Use ``AutowireLoader`` for registries that need to load
 per-domain modules with a callable such as ``"my_app.jobs:discover_jobs"``.
