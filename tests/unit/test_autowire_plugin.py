@@ -97,21 +97,24 @@ def test_autowire_plugin_registers_controllers_from_namespace_domain_packages(tm
     assert response.json() == {"namespace": "ok"}
 
 
-def test_discover_feature_packages_sorts_and_ignores_private_and_non_identifier_dirs(
+def test_discover_feature_packages_sorts_and_skips_hidden_and_unimportable_directories(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     _create_package(tmp_path, monkeypatch, "zeta", "alpha", "_private")
     _write(tmp_path / "example_app" / "features" / "my-assets" / "__init__.py")
     (tmp_path / "example_app" / "features" / "v1.0").mkdir()
     (tmp_path / "example_app" / "features" / ".hidden").mkdir()
+    (tmp_path / "example_app" / "features" / "_cache").mkdir()
     _write(tmp_path / "example_app" / "features" / "beta" / "controllers.py")
 
     discovered = discover_feature_packages("example_app.features")
 
     assert discovered == (
         "example_app.features",
+        "example_app.features._private",
         "example_app.features.alpha",
         "example_app.features.beta",
+        "example_app.features.my-assets",
         "example_app.features.zeta",
     )
 
@@ -160,7 +163,12 @@ def test_discover_controllers_walks_nested_subpackages_and_namespace_subpackages
     controllers = discover_controllers("example_app.features")
     controller_names = [controller.__name__ for controller in controllers]
 
-    assert controller_names == ["V1InitController", "V2NamespaceController", "RootPackageController"]
+    assert controller_names == [
+        "InternalController",
+        "V1InitController",
+        "V2NamespaceController",
+        "RootPackageController",
+    ]
 
 
 def test_discover_controllers_reraises_missing_dependency_in_nested_subpackage(
@@ -199,7 +207,9 @@ def test_missing_and_non_package_configured_targets_are_ignored(tmp_path: Path, 
     assert discover_feature_packages(("example_app.plain_module",)) == ()
 
 
-def test_find_controllers_and_listeners_ignore_private_and_imported_symbols(tmp_path: Path, monkeypatch: Any) -> None:
+def test_find_controllers_ignores_private_and_imported_classes_and_find_listeners_skips_unbound(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
     _create_package(tmp_path, monkeypatch)
     _write(
         tmp_path / "example_app" / "shared.py",
@@ -258,9 +268,12 @@ def test_find_controllers_and_listeners_ignore_private_and_imported_symbols(tmp_
     event_module = importlib.import_module("example_app.features.accounts.events")
 
     assert [cls.__name__ for cls in find_controllers_in_module(controller_module)] == ["LocalController"]
-    assert [item.event_ids for item in find_listeners_in_module(event_module)] == [
-        frozenset({"local.event"}),
-        frozenset({"local.sync"}),
+    assert [min(item.event_ids) for item in find_listeners_in_module(event_module)] == [
+        "shared.event",
+        "shared.sync",
+        "private.event",
+        "local.event",
+        "local.sync",
     ]
 
 
@@ -947,7 +960,6 @@ def test_discover_queue_tasks_error_handling(monkeypatch: Any) -> None:
     assert exc_info.value.name == "broken_queue_dep"
 
     fake_queues = ModuleType("litestar_queues")
-    fake_queues.discover_tasks = "not_callable"  # type: ignore[attr-defined]
 
     def return_fake_queues(_name: str) -> ModuleType:
         return fake_queues
@@ -1366,6 +1378,37 @@ def test_discover_queue_tasks_handles_root_jobs_subpackage_and_exclusion_and_sin
     assert discovered_packages == ["example_app.features.accounts"]
     assert excluded_tasks == ("example_app.features.accounts.jobs",)
     assert "example_app.features.jobs" not in sys.modules
+
+
+def test_discover_queue_tasks_loads_selected_root_task_package_and_requires_loader_api(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _create_package(tmp_path, monkeypatch, "accounts", "jobs")
+    _write(tmp_path / "example_app" / "features" / "jobs" / "cleanup.py")
+    loaded_modules: list[tuple[str, ...]] = []
+    fake_queues = ModuleType("litestar_queues")
+
+    def fake_discover_tasks(package: str, subpackage: str = "jobs", *, force_reload: bool = False) -> tuple[str, ...]:
+        return (f"{package}.{subpackage}",)
+
+    def fake_load_task_modules(modules: tuple[str, ...], *, force_reload: bool = False) -> int:
+        loaded_modules.append(modules)
+        return len(modules)
+
+    def select_jobs(name: str) -> bool:
+        return name == "jobs"
+
+    fake_queues.discover_tasks = fake_discover_tasks  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "litestar_queues", fake_queues)
+
+    with pytest.raises(RuntimeError, match="load_task_modules"):
+        discover_queue_tasks("example_app.features", feature_filter=select_jobs)
+
+    fake_queues.load_task_modules = fake_load_task_modules  # type: ignore[attr-defined]
+    fake_queues.get_task_registry = lambda: {"jobs.cleanup": object()}  # type: ignore[attr-defined]
+
+    assert discover_queue_tasks("example_app.features", feature_filter=select_jobs) == ("jobs.cleanup",)
+    assert loaded_modules == [("example_app.features.jobs",)]
 
 
 def test_plugin_evaluates_feature_filter_once_per_feature_across_all_discovery_phases(

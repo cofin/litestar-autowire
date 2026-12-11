@@ -23,10 +23,12 @@ Changed
 - Computes startup discovery summary counts and domain inventory after all
   integrations run and only when ``log_discovered`` is enabled, without
   retaining ``AutowireContext`` or ``AppConfig`` in the startup hook.
-- Walks nested regular and PEP 420 namespace subpackages deterministically in
-  sorted order, inspects subpackage ``__init__.py`` modules, preserves
-  transitive import failures, and filters private and imported event listeners
-  in ``find_listeners_in_module``.
+- Walks nested regular and PEP 420 namespace subpackages below controller and
+  listener modules in sorted order, including subpackage ``__init__.py``
+  modules, and returns feature packages in sorted order.
+- Registers controllers and listeners that integrations add to
+  ``AutowireContext`` even when built-in controller or listener discovery is
+  disabled.
 - Pins GitHub Actions workflows to commit SHAs, adds an isolated base-install
   CI check without optional extras, splits release build verification ahead of
   manual publish approval, and refreshes locked dependencies.
@@ -34,6 +36,9 @@ Changed
 Fixed
 -----
 
+- Reports import errors raised inside nested controller and listener
+  subpackages instead of skipping the subpackage.
+- Skips event listener decorators that were never applied to a callable.
 - Rejects boolean and non-integer values in ``AutowireContext.record_task_count``,
   whitespace-only integration/loader names, invalid ``AutowireLoader.loader``
   values, and relative dotted callable strings.

@@ -8,14 +8,7 @@ import pytest
 
 from litestar_autowire import clear_autowire_cache
 
-SYNTHETIC_MODULE_PREFIXES = (
-    "broken_app",
-    "example_app",
-    "example_loader",
-    "missing_autowire_app",
-    "namespace_app",
-    "nested_app",
-)
+SYNTHETIC_MODULE_PREFIXES = ("broken_app", "example_app", "example_loader", "namespace_app", "nested_app")
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:

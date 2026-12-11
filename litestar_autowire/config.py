@@ -52,9 +52,6 @@ class AutowireConfig:
 
     domain_packages: tuple[str, ...] = ()
     integrations: tuple[AutowireIntegration, ...] = ()
-    include_features: tuple[str, ...] | None = None
-    exclude_features: tuple[str, ...] = ()
-    feature_filter: FeatureFilter | None = None
     discover_controllers: bool = True
     discover_listeners: bool = True
     controller_modules: tuple[str, ...] = ("controllers", "routes", "controller", "route")
@@ -65,6 +62,9 @@ class AutowireConfig:
     after_response: Any | None = None
     force_reload_tasks: bool = False
     log_discovered: bool = True
+    include_features: tuple[str, ...] | None = None
+    exclude_features: tuple[str, ...] = ()
+    feature_filter: FeatureFilter | None = None
 
     def __init__(
         self,
