@@ -185,7 +185,7 @@ quick-test:                                         ## Run tests with fail-fast 
 coverage:                                           ## Run tests with branch coverage gate
 	@echo "$(INFO) Running tests with coverage..."
 	@$(UV_RUN) pytest $(TEST_DIR) --cov=$(PACKAGE_DIR) --cov-branch --cov-report=term-missing --cov-report=xml --cov-report=html
-	@$(UV_RUN) coverage report --fail-under=95
+	@$(UV_RUN) python -c "import litestar.di, subprocess, sys; omit = 'litestar_autowire/_v2.py' if hasattr(litestar.di, 'Provider') else 'litestar_autowire/providers.py'; sys.exit(subprocess.call([sys.executable, '-m', 'coverage', 'report', '--fail-under=95', f'--omit={omit}']))"
 	@echo "$(OK) Coverage report generated"
 
 # -----------------------------------------------------------------------------

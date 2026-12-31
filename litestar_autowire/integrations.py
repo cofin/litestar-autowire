@@ -1,20 +1,19 @@
 """Integration objects for Litestar Autowire."""
 
 import importlib
-import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Annotated, Any, Protocol, TypeAlias, TypeGuard, cast, get_origin
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeGuard, cast
 
-from litestar.handlers import BaseRouteHandler
-
-from litestar_autowire._internal import is_requested_module_missing, normalize_str_tuple
+from litestar_autowire._compat import create_wrapping_router_class
+from litestar_autowire._internal import DiscoveryCache, is_requested_module_missing, normalize_str_tuple
 from litestar_autowire.discovery import discover_feature_packages, discover_queue_tasks, import_optional_module
 
 if TYPE_CHECKING:
-    from litestar import Controller
+    from litestar import Controller, Router
     from litestar.config.app import AppConfig
     from litestar.events import EventListener
+    from litestar.handlers import BaseRouteHandler
 
     from litestar_autowire.config import AutowireConfig
 
@@ -28,7 +27,7 @@ __all__ = (
     "AutowireIntegrationsInput",
     "AutowireLoader",
     "AutowireLoaderCallable",
-    "DishkaIntegration",
+    "HandlerWrapper",
     "QueuesIntegration",
     "detect_integrations",
     "normalize_integrations",
@@ -36,10 +35,6 @@ __all__ = (
 )
 
 AutowireLoaderCallable: TypeAlias = Callable[[str], object]
-
-
-def _new_task_name_set() -> set[str]:
-    return set()
 
 
 @dataclass(slots=True)
@@ -51,9 +46,11 @@ class AutowireContext:
     feature_packages: tuple[str, ...]
     controllers: list["type[Controller]"]
     listeners: list["EventListener"]
-    router_class: type[Any] | None = None
-    task_names: set[str] = field(default_factory=_new_task_name_set)
+    providers: list[Any] = field(default_factory=list[Any])
+    router_class: "type[Router] | None" = None
+    task_names: set[str] = field(default_factory=set[str])
     loaded_task_count: int = 0
+    discovery_cache: DiscoveryCache | None = field(default=None, repr=False)
 
     @property
     def task_count(self) -> int:
@@ -67,8 +64,17 @@ class AutowireContext:
             TypeError: If ``count`` is a boolean or not an integer.
             ValueError: If ``count`` is negative.
         """
-        validated = _validate_task_count(count)
-        self.loaded_task_count += validated
+        self.loaded_task_count += self._validate_task_count(count)
+
+    @staticmethod
+    def _validate_task_count(count: object) -> int:
+        if isinstance(count, bool) or not isinstance(count, int):
+            msg = "Task count must be an integer."
+            raise TypeError(msg)
+        if count < 0:
+            msg = "Task count must be zero or greater."
+            raise ValueError(msg)
+        return count
 
 
 class AutowireIntegration(Protocol):
@@ -110,7 +116,7 @@ class AutowireLoader:
                 is an empty or whitespace-only string.
             TypeError: If ``loader`` is neither a callable nor a dotted string.
         """
-        _validate_loader_inputs(name, loader)
+        self._validate_inputs(name, loader)
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "modules", normalize_str_tuple(modules))
         object.__setattr__(self, "loader", loader)
@@ -121,65 +127,84 @@ class AutowireLoader:
         for feature_package in context.feature_packages:
             for module_name in self.modules:
                 module_path = f"{feature_package}.{module_name}"
-                if import_optional_module(module_path) is None:
+                if import_optional_module(module_path, _cache=context.discovery_cache) is None:
                     continue
                 result = loader(module_path)
                 if isinstance(result, int) and not isinstance(result, bool):
                     context.record_task_count(result)
 
+    @staticmethod
+    def _validate_inputs(name: object, loader: object) -> None:
+        if not isinstance(name, str) or not name.strip():
+            msg = "AutowireLoader requires a non-empty name."
+            raise ValueError(msg)
+        if isinstance(loader, str):
+            if not loader.strip():
+                msg = "AutowireLoader requires a non-empty dotted callable string."
+                raise ValueError(msg)
+        elif not callable(loader):
+            msg = "AutowireLoader requires a callable or dotted callable string."
+            raise TypeError(msg)
 
-@dataclass(frozen=True, slots=True)
-class DishkaIntegration:
-    """Wrap discovered controllers with Dishka's Litestar router."""
 
-    name: str = field(default="dishka", init=False)
+@dataclass(frozen=True, slots=True, init=False)
+class HandlerWrapper:
+    """Wrap discovered controller route handlers before Litestar merges layers.
 
-    def detect(self, context: AutowireContext) -> bool:
-        """Return whether discovered controllers ask Dishka for dependencies.
+    External dependency injection frameworks and handler decorators can pass
+    their HTTP and WebSocket wrappers here without relying on framework-specific
+    integrations or mutating ``Controller`` classes.
+    """
 
-        Detection reads handler annotations only and never imports Dishka. It
-        stays off when a router class is already chosen, when Dishka has not
-        been imported by the application, and for handlers that were already
-        wrapped with Dishka's ``inject`` decorator.
+    name: str
+    http: Callable[[Any], Any] | None
+    websocket: Callable[[Any], Any] | None
+    should_wrap: "Callable[[BaseRouteHandler], bool] | None"
+
+    def __init__(
+        self,
+        *,
+        name: str = "handler-wrapper",
+        http: Callable[[Any], Any] | None = None,
+        websocket: Callable[[Any], Any] | None = None,
+        should_wrap: "Callable[[BaseRouteHandler], bool] | None" = None,
+    ) -> None:
+        """Initialize the handler wrapper integration.
+
+        Args:
+            name: Integration name used for validation and diagnostics.
+            http: Wrapper applied to discovered ``HTTPRouteHandler`` callables.
+            websocket: Wrapper applied to discovered ``WebsocketRouteHandler`` callables.
+            should_wrap: Optional predicate deciding whether a handler is wrapped.
+
+        Raises:
+            ValueError: If ``name`` is blank or both ``http`` and ``websocket`` are ``None``.
+            TypeError: If ``http``, ``websocket``, or ``should_wrap`` is not callable.
         """
-        if context.router_class is not None or "dishka" not in sys.modules:
-            return False
-        return any(
-            self._requests_injection(handler)
-            for controller in context.controllers
-            for handler in self._route_handlers(controller)
-        )
+        self._validate_inputs(name, http, websocket, should_wrap)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "http", http)
+        object.__setattr__(self, "websocket", websocket)
+        object.__setattr__(self, "should_wrap", should_wrap)
 
     def on_autowire(self, context: AutowireContext) -> None:
-        """Resolve and apply Dishka's router class."""
-        if context.router_class is not None:
-            return
-        try:
-            litestar_integration = importlib.import_module("dishka.integrations.litestar")
-        except ModuleNotFoundError as exc:
-            if is_requested_module_missing("dishka.integrations.litestar", exc):
-                msg = "Dishka router support requires the optional 'litestar-autowire[dishka]' dependency."
-                raise RuntimeError(msg) from exc
-            raise
-        context.router_class = cast("type[Any]", litestar_integration.DishkaRouter)
+        """Wrap ``context.router_class`` with a handler-wrapping router subclass."""
+        context.router_class = create_wrapping_router_class(
+            context.router_class, http=self.http, websocket=self.websocket, should_wrap=self.should_wrap
+        )
 
     @staticmethod
-    def _route_handlers(controller: "type[Controller]") -> Iterator[BaseRouteHandler]:
-        for klass in controller.__mro__:
-            for value in vars(klass).values():
-                if isinstance(value, BaseRouteHandler):
-                    yield value
-
-    @staticmethod
-    def _requests_injection(handler: BaseRouteHandler) -> bool:
-        fn = getattr(handler, "fn", None)
-        if fn is None or getattr(fn, "__dishka_injected__", False):
-            return False
-        try:
-            annotations = tuple(getattr(fn, "__annotations__", {}).values())
-        except NameError:
-            return False
-        return any(_is_dishka_annotation(annotation) for annotation in annotations)
+    def _validate_inputs(name: object, http: object, websocket: object, should_wrap: object) -> None:
+        if not isinstance(name, str) or not name.strip():
+            msg = "HandlerWrapper requires a non-empty name."
+            raise ValueError(msg)
+        if http is None and websocket is None:
+            msg = "HandlerWrapper requires at least one of 'http' or 'websocket'."
+            raise ValueError(msg)
+        for label, value in (("http", http), ("websocket", websocket), ("should_wrap", should_wrap)):
+            if value is not None and not callable(value):
+                msg = f"HandlerWrapper.{label} must be callable or None."
+                raise TypeError(msg)
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,7 +223,10 @@ class QueuesIntegration:
         config = context.config
         if not config.domain_packages or not config.task_modules:
             return False
-        if not all(discover_feature_packages(package_name) for package_name in config.domain_packages):
+        if not all(
+            discover_feature_packages(package_name, _cache=context.discovery_cache)
+            for package_name in config.domain_packages
+        ):
             return False
         return any(self._is_queue_plugin(plugin) for plugin in context.app_config.plugins)
 
@@ -217,6 +245,7 @@ class QueuesIntegration:
             include_features=include_features,
             exclude_features=context.config.exclude_features,
             feature_filter=feature_filter,
+            _cache=context.discovery_cache,
         )
         context.task_names.update(task_names)
 
@@ -228,12 +257,9 @@ class QueuesIntegration:
         )
 
 
-BUILTIN_INTEGRATIONS: dict[str, Callable[[], AutowireIntegration]] = {
-    "dishka": DishkaIntegration,
-    "queues": QueuesIntegration,
-}
+BUILTIN_INTEGRATIONS: dict[str, Callable[[], AutowireIntegration]] = {"queues": QueuesIntegration}
 SUPPORTED_INTEGRATIONS = frozenset(BUILTIN_INTEGRATIONS)
-BUILTIN_INTEGRATION_TYPES = (DishkaIntegration, QueuesIntegration)
+BUILTIN_INTEGRATION_TYPES = (QueuesIntegration,)
 
 
 def detect_integrations(context: AutowireContext) -> tuple[AutowireIntegration, ...]:
@@ -254,9 +280,30 @@ def detect_integrations(context: AutowireContext) -> tuple[AutowireIntegration, 
 
 def normalize_integrations(value: AutowireIntegrationsInput) -> tuple[AutowireIntegration, ...]:
     """Normalize integration aliases and objects into integration instances."""
-    integrations = tuple(_normalize_integration(integration) for integration in _as_integration_tuple(value))
-    _validate_integration_names(integrations)
-    return integrations
+    normalized: list[AutowireIntegration] = []
+    seen: set[str] = set()
+    for raw in _as_integration_tuple(value):
+        if isinstance(raw, str):
+            integration_type = BUILTIN_INTEGRATIONS.get(raw)
+            if integration_type is None:
+                msg = f"Unsupported Autowire integration(s): {raw}"
+                raise ValueError(msg)
+            integration: AutowireIntegration = integration_type()
+        elif _is_autowire_integration(raw):
+            integration = raw
+        else:
+            msg = "Autowire integration objects must define a non-empty string 'name' and callable 'on_autowire'."
+            raise TypeError(msg)
+
+        if integration.name in seen:
+            msg = f"Duplicate Autowire integration name: {integration.name}"
+            raise ValueError(msg)
+        seen.add(integration.name)
+        if integration.name in SUPPORTED_INTEGRATIONS and not isinstance(integration, BUILTIN_INTEGRATION_TYPES):
+            msg = f"Custom Autowire integration name conflict with built-in integration: {integration.name}"
+            raise ValueError(msg)
+        normalized.append(integration)
+    return tuple(normalized)
 
 
 def resolve_dotted_callable(value: str) -> AutowireLoaderCallable:
@@ -297,28 +344,6 @@ def resolve_dotted_callable(value: str) -> AutowireLoaderCallable:
     return cast("AutowireLoaderCallable", target)
 
 
-def _is_dishka_annotation(annotation: object) -> bool:
-    if isinstance(annotation, str):
-        return "FromDishka" in annotation or "FromComponent" in annotation
-    if get_origin(annotation) is not Annotated:
-        return False
-    metadata = cast("tuple[object, ...]", getattr(annotation, "__metadata__", ()))
-    return any(type(item).__module__.partition(".")[0] == "dishka" for item in metadata)
-
-
-def _normalize_integration(integration: AutowireIntegrationInput) -> AutowireIntegration:
-    if isinstance(integration, str):
-        integration_type = BUILTIN_INTEGRATIONS.get(integration)
-        if integration_type is None:
-            msg = f"Unsupported Autowire integration(s): {integration}"
-            raise ValueError(msg)
-        return integration_type()
-    if not _is_autowire_integration(integration):
-        msg = "Autowire integration objects must define a non-empty string 'name' and callable 'on_autowire'."
-        raise TypeError(msg)
-    return integration
-
-
 def _as_integration_tuple(value: AutowireIntegrationsInput) -> tuple[AutowireIntegrationInput, ...]:
     if isinstance(value, str):
         return (value,)
@@ -331,44 +356,7 @@ def _as_integration_tuple(value: AutowireIntegrationsInput) -> tuple[AutowireInt
         raise TypeError(msg) from exc
 
 
-def _validate_integration_names(integrations: tuple[AutowireIntegration, ...]) -> None:
-    seen: set[str] = set()
-    for integration in integrations:
-        if integration.name in seen:
-            msg = f"Duplicate Autowire integration name: {integration.name}"
-            raise ValueError(msg)
-        seen.add(integration.name)
-        if integration.name in SUPPORTED_INTEGRATIONS and not isinstance(integration, BUILTIN_INTEGRATION_TYPES):
-            msg = f"Custom Autowire integration name conflict with built-in integration: {integration.name}"
-            raise ValueError(msg)
-
-
 def _is_autowire_integration(value: object) -> TypeGuard[AutowireIntegration]:
-    if isinstance(value, str):
-        return False
     name = getattr(value, "name", None)
     hook = getattr(value, "on_autowire", None)
     return isinstance(name, str) and bool(name.strip()) and callable(hook)
-
-
-def _validate_loader_inputs(name: object, loader: object) -> None:
-    if not isinstance(name, str) or not name.strip():
-        msg = "AutowireLoader requires a non-empty name."
-        raise ValueError(msg)
-    if isinstance(loader, str):
-        if not loader.strip():
-            msg = "AutowireLoader requires a non-empty dotted callable string."
-            raise ValueError(msg)
-    elif not callable(loader):
-        msg = "AutowireLoader requires a callable or dotted callable string."
-        raise TypeError(msg)
-
-
-def _validate_task_count(count: object) -> int:
-    if isinstance(count, bool) or not isinstance(count, int):
-        msg = "Task count must be an integer."
-        raise TypeError(msg)
-    if count < 0:
-        msg = "Task count must be zero or greater."
-        raise ValueError(msg)
-    return count

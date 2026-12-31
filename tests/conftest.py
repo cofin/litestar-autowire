@@ -6,9 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from litestar_autowire import clear_autowire_cache
-
-SYNTHETIC_MODULE_PREFIXES = ("broken_app", "example_app", "example_loader", "namespace_app", "nested_app")
+SYNTHETIC_MODULE_PREFIXES = (
+    "broken_app",
+    "example_app",
+    "example_loader",
+    "namespace_app",
+    "nested_app",
+    "svcs_app",
+    "dishka_app",
+    "provider_app",
+)
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -19,14 +26,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_autowire_state() -> Iterator[None]:
-    """Reset discovery caches and synthetic test modules around every test."""
+def _isolate_synthetic_modules() -> Iterator[None]:
+    """Purge synthetic test packages from ``sys.modules`` around every test."""
     _purge_synthetic_modules()
-    clear_autowire_cache()
     try:
         yield
     finally:
-        clear_autowire_cache()
         _purge_synthetic_modules()
 
 

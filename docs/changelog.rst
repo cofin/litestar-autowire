@@ -2,6 +2,55 @@
 Changelog
 =========
 
+Unreleased
+==========
+
+Added
+-----
+
+- Adds ``HandlerWrapper`` for wrapping discovered HTTP and WebSocket route
+  handlers across Litestar 2 and Litestar 3 without mutating ``Controller``
+  classes or coupling to a specific DI framework.
+- Adds ``discover_components()`` and ``AutowireConfig.discover()`` so external
+  DI containers and custom registries can collect domain objects using the
+  configured feature filters.
+- Adds opt-in Litestar 3 DI provider discovery via
+  ``AutowireConfig(discover_providers=True, provider_modules=("providers",))``,
+  ``discover_providers()``, ``find_providers_in_module()``,
+  ``build_di_registry()``, ``AutowireConfig.build_di_registry()``,
+  ``@service``, and ``@factory``.
+- Adds ``MissingDependencyError`` (an ``ImportError`` subclass naming the
+  missing ``litestar-autowire[...]`` extra) and ``AutowirePlugin.clear_cache()``
+  for instance-scoped discovery caches.
+- Adds CI verification against ``litestar@main`` with deprecation warnings
+  treated as errors and lazily isolated Litestar 2 compatibility helpers in
+  ``litestar_autowire._v2``.
+
+Changed
+-------
+
+- Raises the minimum Litestar requirement to ``litestar>=2.25.0`` and supports
+  both Litestar 2 and Litestar 3.
+- Moves discovery caches from module globals onto each ``AutowirePlugin``
+  instance and gives standalone ``discover_*`` calls a fresh per-call cache.
+- Narrows type annotations on ``AutowireConfig.router_class``,
+  ``before_request``, and ``after_response`` and logs ``OSError`` from
+  unreadable package directories at debug level.
+- Replaces the ``2099-01-01T00:00:00Z`` ``uv`` exclude-newer sentinel with
+  ``false`` and enforces no ``from __future__ import annotations`` through
+  Ruff ``TID251``.
+
+Removed
+-------
+
+- Removes ``DishkaIntegration``, the ``"dishka"`` integration alias, Dishka
+  auto-detection, and the ``[dishka]`` optional extra in favor of the generic
+  ``HandlerWrapper``, ``router_class``, ``AutowireConfig.discover()``, and
+  ``AutowireLoader`` mechanisms.
+- Removes module-level ``clear_autowire_cache()`` (use
+  ``AutowirePlugin.clear_cache()``) and the legacy ``AutowireConfig(extensions=...)``
+  keyword argument.
+
 0.3.0
 =====
 

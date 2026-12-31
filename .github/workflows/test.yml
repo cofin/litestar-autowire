@@ -54,7 +54,9 @@ jobs:
 
       - name: Run tests with coverage
         if: ${{ inputs.coverage }}
-        run: uv run --no-sync pytest tests --cov=litestar_autowire --cov-branch --cov-report=term-missing --cov-report=xml
+        run: |
+          uv run --no-sync pytest tests --cov=litestar_autowire --cov-branch --cov-report=term-missing --cov-report=xml
+          uv run --no-sync python -c "import litestar.di, subprocess, sys; omit = 'litestar_autowire/_v2.py' if hasattr(litestar.di, 'Provider') else 'litestar_autowire/providers.py'; sys.exit(subprocess.call([sys.executable, '-m', 'coverage', 'report', '--fail-under=95', f'--omit={omit}']))"
 
       - name: Build and smoke-test installed wheel
         run: |
@@ -70,27 +72,7 @@ jobs:
           wheels=("$smoke_dir/dist"/*.whl)
           uv pip install --python "$smoke_python" "${wheels[0]}"
           cd "$smoke_dir"
-          "$smoke_python" -I - <<'PY'
-          from importlib.metadata import distributions
-          from importlib.resources import files
-          from pkgutil import walk_packages
-          import importlib
-          import sys
-
-          import litestar_autowire
-
-          for module in walk_packages(litestar_autowire.__path__, "litestar_autowire."):
-              if not any(part.startswith("_") for part in module.name.split(".")):
-                  importlib.import_module(module.name)
-
-          installed = {dist.metadata["Name"].lower().replace("_", "-") for dist in distributions()}
-          assert files("litestar_autowire").joinpath("py.typed").is_file()
-          assert "dishka" not in installed
-          assert "litestar-queues" not in installed
-          assert "dishka" not in sys.modules
-          assert "litestar_queues" not in sys.modules
-          assert "pytest" not in sys.modules
-          PY
+          "$smoke_python" -I "$GITHUB_WORKSPACE/tools/check_import_boundaries.py" --installed
 
       - name: Upload coverage artifact
         if: ${{ inputs.coverage }}

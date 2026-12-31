@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Application Frameworks",
     "Typing :: Typed",
 ]
-dependencies = ["litestar>=2.23.0"]
+dependencies = ["litestar>=2.25.0"]
 description = "Package-based route, listener, and task discovery for Litestar"
 keywords = ["litestar", "plugin", "routing", "discovery", "dependency-injection"]
 license = { text = "MIT" }
@@ -35,7 +35,6 @@ requires-python = ">=3.10"
 version = "0.3.0"
 
 [project.optional-dependencies]
-dishka = ["dishka>=1.6.0"]
 queues = ["litestar-queues>=0.1.0"]
 
 [project.urls]
@@ -78,20 +77,22 @@ lint = [
 ]
 test = [
     "coverage[toml]>=7.0.0",
-    "httpx>=0.24.1",
+    "dishka>=1.6.0",
+    "httpx>=0.29.0",
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
     "pytest-sugar>=1.0.0",
+    "svcs>=24.1.0",
 ]
 
 [tool.uv]
 exclude-newer = "7 days"
 
 [tool.uv.exclude-newer-package]
-litestar = "2099-01-01T00:00:00Z"
-litestar-autowire = "2099-01-01T00:00:00Z"
-litestar-queues = "2099-01-01T00:00:00Z"
-ruff = "2099-01-01T00:00:00Z"
+litestar = false
+litestar-autowire = false
+litestar-queues = false
+ruff = false
 
 [tool.bumpversion]
 allow_dirty = true
@@ -182,6 +183,9 @@ select = ["ALL"]
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"__future__.annotations".msg = "Do not use `from __future__ import annotations`; quote TYPE_CHECKING-only annotations instead."
+
 [tool.ruff.lint.isort]
 known-first-party = ["litestar_autowire", "tests", "tools"]
 split-on-trailing-comma = false
@@ -206,7 +210,7 @@ disallow_any_generics = true
 disallow_incomplete_defs = true
 disallow_untyped_decorators = true
 disallow_untyped_defs = true
-files = ["litestar_autowire", "tests", "tools/check_import_boundaries.py", "tools/check_release.py", "tools/hooks"]
+files = ["litestar_autowire", "tests", "tools/check_import_boundaries.py", "tools/check_release.py"]
 implicit_reexport = false
 no_implicit_optional = true
 pretty = true
@@ -229,15 +233,12 @@ disallow_untyped_decorators = false
 module = ["tests.*"]
 
 [tool.pyright]
-include = ["litestar_autowire", "tests", "tools/check_import_boundaries.py", "tools/check_release.py", "tools/hooks"]
+include = ["litestar_autowire", "tests", "tools/check_import_boundaries.py", "tools/check_release.py"]
 pythonVersion = "3.10"
 typeCheckingMode = "strict"
 
 [tool.pytest.ini_options]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
-filterwarnings = [
-    "ignore:.*without setting sync_to_thread is discouraged",
-]
 markers = [
     "unit: marks tests as unit tests",
 ]
@@ -257,7 +258,6 @@ exclude_also = [
     "@overload",
     "if sys\\.version_info",
 ]
-fail_under = 95
 show_missing = true
 skip_covered = false
 skip_empty = true

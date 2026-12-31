@@ -16,7 +16,7 @@ ROOT = Path(__file__).parents[1]
 EXPECTED_VERSION = "0.3.0"
 SUPPORTED_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 BASE_DEPENDENCIES = frozenset({"litestar"})
-EXTRA_DEPENDENCIES = frozenset({"dishka", "litestar-queues"})
+EXTRA_DEPENDENCIES = frozenset({"litestar-queues"})
 REQUIRED_SDIST_SUFFIXES = (
     "/LICENSE",
     "/README.md",
@@ -37,37 +37,23 @@ FORBIDDEN_SDIST_SEGMENTS = (
 )
 
 BASE_SMOKE_SCRIPT = r"""
-import importlib
 import os
 import sys
 import tempfile
-from importlib.metadata import distributions, version
-from importlib.resources import files
+from importlib.metadata import version
 from pathlib import Path
-from pkgutil import walk_packages
 
 from litestar import Litestar
 from litestar.testing import TestClient
 
 import litestar_autowire
-from litestar_autowire import AutowireConfig, AutowirePlugin, clear_autowire_cache
+from litestar_autowire import AutowireConfig, AutowirePlugin
 
-for module in walk_packages(litestar_autowire.__path__, "litestar_autowire."):
-    if not any(part.startswith("_") for part in module.name.split(".")):
-        importlib.import_module(module.name)
-
-installed = {dist.metadata["Name"].lower().replace("_", "-") for dist in distributions()}
-assert "dishka" not in installed
-assert "litestar-queues" not in installed
-assert "dishka" not in sys.modules
-assert "litestar_queues" not in sys.modules
-assert "pytest" not in sys.modules
 assert litestar_autowire.__project__ == "litestar-autowire"
 assert litestar_autowire.__version__ == os.environ["EXPECTED_PACKAGE_VERSION"]
 expected_litestar = os.environ.get("EXPECTED_LITESTAR_VERSION")
 if expected_litestar:
     assert version("litestar") == expected_litestar
-assert files("litestar_autowire").joinpath("py.typed").is_file()
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -90,7 +76,6 @@ with tempfile.TemporaryDirectory() as tmp:
         encoding="utf-8",
     )
     sys.path.insert(0, str(root))
-    clear_autowire_cache()
     app = Litestar(
         plugins=[
             AutowirePlugin(
@@ -113,11 +98,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from dishka.integrations.litestar import DishkaRouter
 from litestar import Litestar
 from litestar_queues import get_task_registry
 
-from litestar_autowire import AutowireConfig, AutowirePlugin, clear_autowire_cache
+from litestar_autowire import AutowireConfig, AutowirePlugin
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -142,19 +126,17 @@ with tempfile.TemporaryDirectory() as tmp:
         encoding="utf-8",
     )
     sys.path.insert(0, str(root))
-    clear_autowire_cache()
     app = Litestar(
         plugins=[
             AutowirePlugin(
                 AutowireConfig(
                     domain_packages=("extras_pkg.domains",),
-                    integrations=["dishka", "queues"],
+                    integrations=["queues"],
                 )
             )
         ]
     )
     assert app is not None
-    assert DishkaRouter is not None
     assert "accounts.smoke" in get_task_registry()
 """
 
@@ -246,16 +228,24 @@ def smoke_wheel(
     environment = workspace / f"python-{python_version}{suffix}"
     _run("uv", "venv", "--python", python_version, str(environment))
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    install_args = [str(wheel), "httpx"]
+    install_args = [str(wheel), "httpx>=0.29.0"]
     smoke_env = dict(clean_environment)
     smoke_env["EXPECTED_PACKAGE_VERSION"] = EXPECTED_VERSION
     if lower_bound:
-        install_args.append("litestar==2.23.0")
-        smoke_env["EXPECTED_LITESTAR_VERSION"] = "2.23.0"
+        install_args.append("litestar==2.25.0")
+        smoke_env["EXPECTED_LITESTAR_VERSION"] = "2.25.0"
     _run("uv", "pip", "install", "--python", str(python), *install_args)
+    _run(
+        str(python),
+        "-I",
+        str(ROOT / "tools" / "check_import_boundaries.py"),
+        "--installed",
+        cwd=workspace,
+        env=smoke_env,
+    )
     _run(str(python), "-I", "-c", BASE_SMOKE_SCRIPT, cwd=workspace, env=smoke_env)
     if not lower_bound:
-        _run("uv", "pip", "install", "--python", str(python), f"{wheel}[dishka,queues]")
+        _run("uv", "pip", "install", "--python", str(python), f"{wheel}[queues]")
         _run(str(python), "-I", "-c", EXTRAS_SMOKE_SCRIPT, cwd=workspace, env=smoke_env)
 
 

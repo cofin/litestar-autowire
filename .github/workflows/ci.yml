@@ -104,6 +104,33 @@ jobs:
       - run: uv sync --locked --no-default-groups --group test --python 3.14
       - run: uv run --no-sync pytest tests
 
+  test_litestar_main:
+    name: test (litestar@main)
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv python install 3.14
+      - name: Smoke-test bare wheel and run suite against litestar@main
+        run: |
+          v3_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/litestar-autowire-v3.XXXXXX")"
+          trap 'rm -rf "$v3_dir"' EXIT
+          uv build --wheel --out-dir "$v3_dir/dist"
+          uv venv --python 3.14 "$v3_dir/venv"
+          v3_python="$v3_dir/venv/bin/python"
+          wheels=("$v3_dir/dist"/*.whl)
+          uv pip install --python "$v3_python" "${wheels[0]}" "litestar @ git+https://github.com/litestar-org/litestar.git@main"
+          (cd "$v3_dir" && "$v3_python" -I "$GITHUB_WORKSPACE/tools/check_import_boundaries.py" --installed)
+          uv pip install --python "$v3_python" "pytest>=8.0.0" "pytest-cov>=5.0.0" "httpx>=0.29.0" "dishka>=1.6.0" "svcs>=24.1.0"
+          "$v3_python" -m pytest tests -W error::litestar.exceptions.LitestarDeprecationWarning --cov=litestar_autowire --cov-branch --cov-report=term-missing
+          "$v3_python" -m coverage report --fail-under=95 --omit=litestar_autowire/_v2.py
+
   docs:
     runs-on: ubuntu-latest
     steps:
