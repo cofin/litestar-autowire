@@ -1,9 +1,14 @@
 """Shared internal helpers for Litestar Autowire."""
 
+import functools
 import importlib
-from collections.abc import Iterable
+import types
+from collections.abc import Callable, Iterable
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeAlias
+
+from litestar.concurrency import sync_to_thread
+from litestar.utils.sync import AsyncCallable
 
 from litestar_autowire.exceptions import MissingDependencyError
 
@@ -16,8 +21,10 @@ __all__ = (
     "DiscoveryCacheKey",
     "import_extra_module",
     "is_requested_module_missing",
+    "normalize_async_callable",
     "normalize_optional_str_tuple",
     "normalize_str_tuple",
+    "offload_sync_callable",
     "validate_feature_filter",
 )
 
@@ -81,6 +88,25 @@ def normalize_optional_str_tuple(value: Iterable[str] | str | None) -> tuple[str
     if value is None:
         return None
     return normalize_str_tuple(value)
+
+
+def offload_sync_callable(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap synchronous ``fn`` in a coroutine function offloaded via ``sync_to_thread``."""
+
+    @functools.wraps(fn)
+    async def _offloaded(*args: Any, **kwargs: Any) -> Any:
+        return await sync_to_thread(fn, *args, **kwargs)
+
+    return _offloaded
+
+
+def normalize_async_callable(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Unwrap ``AsyncCallable`` into a metadata-preserving coroutine function."""
+    if isinstance(fn, types.MethodType) and isinstance(fn.__func__, AsyncCallable):
+        return offload_sync_callable(types.MethodType(fn.__func__.func, fn.__self__))
+    if isinstance(fn, AsyncCallable):
+        return offload_sync_callable(fn.func)
+    return fn
 
 
 def validate_feature_filter(feature_filter: object) -> None:

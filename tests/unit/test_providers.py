@@ -385,6 +385,90 @@ def test_v3_build_di_registry_resolves_services_standalone(tmp_path: Path, monke
 
 
 @pytest.mark.skipif(not HAS_V3_DI, reason="Requires Litestar 3 DI.")
+def test_v3_factory_supports_kw_positional_and_nested_partials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    create_domain_package(tmp_path, monkeypatch, "accounts", root_name="provider_app")
+    write_file(
+        tmp_path / "provider_app" / "features" / "accounts" / "providers.py",
+        """
+        import functools
+        from litestar_autowire import factory
+
+        @factory(scope="app")
+        def base_token() -> str:
+            return "tok"
+
+        def make_cfg(prefix: str, token: str, retries: int = 1) -> str:
+            return f"{prefix}:{token}:{retries}"
+
+        async def async_make_cfg(prefix: str, token: str) -> str:
+            return f"{prefix}:{token}"
+
+        class CallableMaker:
+            def __init__(self, prefix: str) -> None:
+                self.prefix = prefix
+
+            def __call__(self, token: str, retries: int = 1) -> str:
+                return f"{self.prefix}:{token}:{retries}"
+
+        kw_cfg = factory(functools.partial(make_cfg, retries=2), kind="named", key="kw_cfg", scope="request")
+        pos_cfg = factory(functools.partial(make_cfg, "pos"), kind="named", key="pos_cfg", scope="request")
+        nested_cfg = factory(
+            functools.partial(functools.partial(make_cfg, "nested"), retries=3),
+            kind="named",
+            key="nested_cfg",
+            scope="request",
+        )
+        async_cfg = factory(
+            functools.partial(async_make_cfg, "async"), kind="named", key="async_cfg", scope="request"
+        )
+        obj_cfg = factory(
+            functools.partial(CallableMaker("obj"), retries=4), kind="named", key="obj_cfg", scope="request"
+        )
+        """,
+    )
+    write_file(
+        tmp_path / "provider_app" / "features" / "accounts" / "controllers.py",
+        """
+        from litestar import Controller, get
+        from litestar.di import NamedDependency
+
+        class AccountController(Controller):
+            path = "/accounts"
+
+            @get("/")
+            async def read_configs(
+                self,
+                kw_cfg: NamedDependency[str],
+                pos_cfg: NamedDependency[str],
+                nested_cfg: NamedDependency[str],
+                async_cfg: NamedDependency[str],
+                obj_cfg: NamedDependency[str],
+            ) -> dict[str, str]:
+                return {
+                    "kw": kw_cfg,
+                    "pos": pos_cfg,
+                    "nested": nested_cfg,
+                    "async": async_cfg,
+                    "obj": obj_cfg,
+                }
+        """,
+    )
+
+    app = Litestar(
+        plugins=[AutowirePlugin(AutowireConfig(domain_packages="provider_app.features", discover_providers=True))]
+    )
+
+    with TestClient(app=app) as client:
+        assert client.get("/accounts/").json() == {
+            "kw": "tok:tok:2",
+            "pos": "pos:tok:1",
+            "nested": "nested:tok:3",
+            "async": "async:tok",
+            "obj": "obj:tok:4",
+        }
+
+
+@pytest.mark.skipif(not HAS_V3_DI, reason="Requires Litestar 3 DI.")
 def test_v3_generic_controller_and_unmatched_event_noop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     create_domain_package(tmp_path, monkeypatch, "accounts", root_name="provider_app")
     write_file(

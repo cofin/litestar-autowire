@@ -66,6 +66,7 @@ def test_dishka_http_websocket_and_listener_integration_via_handler_wrapper(
     write_file(
         tmp_path / "dishka_app" / "features" / "accounts" / "controllers.py",
         """
+        import threading
         from dishka.integrations.litestar import FromDishka
         from litestar import Controller, WebSocket, get, websocket, websocket_listener
 
@@ -74,7 +75,11 @@ def test_dishka_http_websocket_and_listener_integration_via_handler_wrapper(
 
             @get("/async")
             async def async_hello(self, greeting: FromDishka[str]) -> dict[str, str]:
-                return {"greeting": greeting}
+                return {"greeting": greeting, "thread": threading.current_thread().name}
+
+            @get("/sync-threaded", sync_to_thread=True)
+            def sync_threaded_hello(self, greeting: FromDishka[str]) -> dict[str, str]:
+                return {"greeting": f"threaded:{greeting}", "thread": threading.current_thread().name}
 
             @get("/plain", opt={"plain": True}, sync_to_thread=False)
             def plain_hello(self) -> dict[str, str]:
@@ -117,7 +122,11 @@ def test_dishka_http_websocket_and_listener_integration_via_handler_wrapper(
     setup_dishka(container, app)
 
     with TestClient(app=app) as client:
-        assert client.get("/accounts/async").json() == {"greeting": "hello-http"}
+        async_body = client.get("/accounts/async").json()
+        threaded_body = client.get("/accounts/sync-threaded").json()
+        assert async_body["greeting"] == "hello-http"
+        assert threaded_body["greeting"] == "threaded:hello-http"
+        assert threaded_body["thread"] != async_body["thread"]
         assert client.get("/accounts/plain").json() == {"greeting": "plain"}
         with client.websocket_connect("/accounts/ws") as ws:
             assert ws.receive_json() == {"greeting": "hello-ws"}

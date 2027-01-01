@@ -10,6 +10,8 @@ from litestar.handlers.websocket_handlers import WebsocketListenerRouteHandler
 from litestar.utils.predicates import is_async_callable
 from litestar.utils.sync import AsyncCallable
 
+from litestar_autowire._internal import offload_sync_callable
+
 __all__ = ("get_v2_handler_fn", "set_v2_handler_fn", "wrap_v2_routes")
 
 
@@ -21,6 +23,8 @@ def get_v2_handler_fn(handler: BaseRouteHandler) -> Callable[..., Any] | None:
         return None
     if isinstance(handler, WebsocketListenerRouteHandler):
         return _unwrap_v2_listener_fn(fn)
+    if isinstance(handler, HTTPRouteHandler) and handler.sync_to_thread is True and not is_async_callable(fn):
+        return offload_sync_callable(cast("Callable[..., Any]", fn))
     return cast("Callable[..., Any]", fn)
 
 

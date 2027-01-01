@@ -255,10 +255,24 @@ def _require_v3_registry_class() -> type[Any]:
     return registry_cls
 
 
-def _is_plain_sync_callable(fn: object) -> bool:
-    target: object = fn
+def _unwrap_partial(fn: object) -> object:
+    target = fn
     while isinstance(target, functools.partial):
         target = target.func
+    return target
+
+
+def _bound_partial_keywords(fn: object) -> frozenset[str]:
+    bound: set[str] = set()
+    target = fn
+    while isinstance(target, functools.partial):
+        bound.update(target.keywords)
+        target = target.func
+    return frozenset(bound)
+
+
+def _is_plain_sync_callable(fn: object) -> bool:
+    target = _unwrap_partial(fn)
     if isinstance(target, type):
         return False
     call = (
@@ -282,10 +296,12 @@ def _build_autowired_signature(target: Callable[..., Any]) -> ParsedSignature:
     type_marker = dependency_cls(kind="type")
 
     signature = inspect.signature(target)
-    hints = get_fn_type_hints(target)
+    unwrapped = cast("Callable[..., Any]", _unwrap_partial(target))
+    hints = get_fn_type_hints(unwrapped)
+    bound_keywords = _bound_partial_keywords(target)
     wrapped_hints: dict[str, Any] = dict(hints)
     for name, param in signature.parameters.items():
-        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+        if name in bound_keywords or param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             continue
         hint = hints.get(name)
         if hint is None or hint is Any or _has_di_metadata(hint, marker_types):

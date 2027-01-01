@@ -1,9 +1,12 @@
 """Tests for Autowire integrations, loaders, and handler wrappers."""
 
+import asyncio
 import functools
 import importlib
+import inspect
 import logging
 import sys
+import types
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +16,7 @@ from litestar import Controller, Litestar, Router, get
 from litestar.events import listener
 from litestar.handlers import BaseRouteHandler, HTTPRouteHandler
 from litestar.testing import TestClient
+from litestar.utils.sync import AsyncCallable
 
 from litestar_autowire import (
     AutowireConfig,
@@ -23,6 +27,7 @@ from litestar_autowire import (
     QueuesIntegration,
 )
 from litestar_autowire._compat import IS_LITESTAR_V2, get_handler_fn, outermost_dependency_scope
+from litestar_autowire._internal import normalize_async_callable
 from litestar_autowire.integrations import resolve_dotted_callable
 from tests.unit.helpers import (
     LOGGING_KWARGS,
@@ -457,6 +462,88 @@ def test_handler_wrapper_composes_multiple_wrappers(tmp_path: Path, monkeypatch:
     assert body["trace"][0] == "handler"
     assert echoed.startswith("base:hi:")
     assert set(echoed.split(":")[2:]) == {"first", "second"}
+
+
+def test_handler_wrapper_preserves_sync_to_thread_self_binding_and_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_domain_package(tmp_path, monkeypatch)
+    write_file(
+        tmp_path / "example_app" / "features" / "accounts" / "controllers.py",
+        """
+        import threading
+        from litestar import Controller, get
+
+        class BlockingController(Controller):
+            path = "/blocking"
+            label = "bound-self"
+
+            @get("/work", sync_to_thread=True)
+            def blocking_work(self) -> dict[str, str]:
+                return {"label": self.label, "thread": threading.current_thread().name}
+
+            @get("/loop")
+            async def loop_info(self) -> dict[str, str]:
+                return {"thread": threading.current_thread().name}
+        """,
+    )
+    wrapped_names: list[str] = []
+
+    def wrap_http(fn: Callable[..., Any]) -> Callable[..., Any]:
+        wrapped_names.append(fn.__name__)
+
+        @functools.wraps(fn)
+        async def wrapped(*args: Any, **kwargs: Any) -> Any:
+            return await fn(*args, **kwargs)
+
+        return wrapped
+
+    app = Litestar(
+        plugins=[
+            AutowirePlugin(
+                AutowireConfig(
+                    domain_packages=("example_app.features",),
+                    integrations=[HandlerWrapper(name="wrap", http=wrap_http)],
+                )
+            )
+        ]
+    )
+
+    with TestClient(app=app) as client:
+        work_body = client.get("/blocking/work").json()
+        loop_body = client.get("/blocking/loop").json()
+
+    assert set(wrapped_names) == {"blocking_work", "loop_info"}
+    assert work_body["label"] == "bound-self"
+    assert work_body["thread"] != loop_body["thread"]
+
+
+def test_get_handler_fn_unwraps_standalone_sync_to_thread_handler() -> None:
+    @get("/standalone", sync_to_thread=True)
+    def standalone_work() -> dict[str, str]:
+        return {"ok": "yes"}
+
+    resolved = get_handler_fn(standalone_work)
+    assert resolved is not None
+    assert resolved.__name__ == "standalone_work"
+    assert inspect.iscoroutinefunction(resolved)
+
+    class Holder:
+        value = "bound"
+
+        def read(self) -> str:
+            return self.value
+
+    bound_async = normalize_async_callable(types.MethodType(AsyncCallable(Holder.read), Holder()))
+    bare_async = normalize_async_callable(AsyncCallable(Holder.read))
+    plain_fn = normalize_async_callable(Holder.read)
+
+    assert bound_async.__name__ == "read"
+    assert inspect.iscoroutinefunction(bound_async)
+    assert asyncio.run(bound_async()) == "bound"
+    assert bare_async.__name__ == "read"
+    assert inspect.iscoroutinefunction(bare_async)
+    assert plain_fn is Holder.read
 
 
 def test_outermost_dependency_scope_resolves_custom_or_default() -> None:

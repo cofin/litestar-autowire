@@ -10,6 +10,8 @@ from litestar import Controller, Router
 from litestar.handlers import BaseRouteHandler, HTTPRouteHandler, WebsocketRouteHandler
 from litestar.utils.predicates import is_async_callable
 
+from litestar_autowire._internal import normalize_async_callable
+
 if TYPE_CHECKING:
     from litestar.config.app import AppConfig
 
@@ -31,10 +33,17 @@ def _load_v2() -> ModuleType:
 
 
 def get_handler_fn(handler: BaseRouteHandler) -> Callable[..., Any] | None:
-    """Return the underlying callable for ``handler``, or ``None`` when unset."""
+    """Return the underlying callable for ``handler``, or ``None`` when unset.
+
+    Unwraps ``AsyncCallable`` (including ``MethodType(AsyncCallable, self)``)
+    into a coroutine function via ``functools.wraps`` so wrappers receive the
+    original name, signature, and type hints while preserving ``self`` binding
+    and ``sync_to_thread`` worker-thread execution.
+    """
     if IS_LITESTAR_V2:
         return cast("Callable[..., Any] | None", _load_v2().get_v2_handler_fn(handler))
-    return cast("Callable[..., Any] | None", getattr(handler, "fn", None))
+    fn = cast("Callable[..., Any] | None", getattr(handler, "fn", None))
+    return None if fn is None else normalize_async_callable(fn)
 
 
 def set_handler_fn(handler: BaseRouteHandler, fn: Callable[..., Any]) -> None:
