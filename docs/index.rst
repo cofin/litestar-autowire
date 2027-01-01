@@ -1,8 +1,8 @@
 .. title:: Litestar Autowire
 
 .. meta::
-   :description: Domain package discovery of Litestar controllers, event listeners, DI providers, and queue task modules.
-   :keywords: Litestar, plugin, autowire, domains, controllers, listeners, dependency-injection, discovery
+   :description: Domain package discovery for Litestar controllers, event listeners, DI providers, and queue tasks.
+   :keywords: Litestar, plugin, autowire, domains, modular-monolith, controllers, event-listeners, dependency-injection, providers, discovery, litestar-queues
 
 .. container:: title-with-logo
 
