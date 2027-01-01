@@ -5,15 +5,17 @@ Getting Started
 Installation
 ============
 
+Requires Python 3.10+ and ``litestar>=2.25.0`` (supports Litestar 2 and
+Litestar 3).
+
 .. code-block:: bash
 
     pip install litestar-autowire
 
-Install optional integrations only when the app uses them:
+Install optional Litestar Queues support only when the app uses it:
 
 .. code-block:: bash
 
-    pip install "litestar-autowire[dishka]"
     pip install "litestar-autowire[queues]"
 
 Domain Layout
@@ -29,12 +31,13 @@ layer:
         accounts/
           controllers.py
           events.py
+          providers.py
           jobs.py
         billing/
           controllers.py
 
-Each domain package owns its HTTP routes, event listeners, and background task
-modules.
+Each domain package owns its HTTP routes, event listeners, dependency providers,
+and background task modules.
 
 Wire Domains
 ============
@@ -79,8 +82,14 @@ packages for:
       - ``controllers``, ``routes``, ``controller``, ``route``
     * - Event listeners
       - ``events``, ``listeners``
+    * - Litestar 3 DI providers (opt-in)
+      - ``providers``
     * - Queue tasks
       - ``jobs``
+
+Discovery caches are scoped to each ``AutowirePlugin`` instance. Call
+``plugin.clear_cache()`` if you reuse a plugin instance after creating modules
+dynamically.
 
 Feature Filtering
 =================
@@ -117,10 +126,145 @@ feature name and returning a boolean:
         feature_filter=lambda name: name in enabled_features,
     )
 
-The same filter applies to controller discovery, listener discovery, the
-``"queues"`` integration, and custom ``AutowireLoader`` integrations. An
-``include_features`` name that matches no feature package logs a warning listing
-the available names.
+The same filter applies to controller discovery, listener discovery, provider
+discovery, the ``"queues"`` integration, ``AutowireConfig.discover``, and
+custom ``AutowireLoader`` integrations. An ``include_features`` name that
+matches no feature package logs a warning listing the available names.
+
+Dependency Injection
+====================
+
+Native Litestar 3 DI Discovery
+------------------------------
+
+On Litestar 3, set ``discover_providers=True`` to collect ``Provider`` objects,
+``@provide()`` functions, and ``@service`` / ``@factory`` helpers from domain
+``providers.py`` modules:
+
+.. code-block:: python
+
+    # my_app/domains/accounts/providers.py
+    from litestar_autowire import factory, service
+
+
+    @factory(scope="app")
+    def region() -> str:
+        return "us-central"
+
+
+    @service(scope="request")
+    class AccountService:
+        def __init__(self, region: str) -> None:
+            self.region = region
+
+.. code-block:: python
+
+    from litestar import Litestar
+    from litestar_autowire import AutowireConfig, AutowirePlugin
+
+    config = AutowireConfig(
+        domain_packages=["my_app.domains"],
+        discover_providers=True,
+    )
+    app = Litestar(plugins=[AutowirePlugin(config)])
+
+``@service`` returns the class unchanged so controllers and tests can import
+it normally and annotate ``TypeDependency[AccountService]``. Unmarked typed
+parameters on ``@service`` and ``@factory`` are wired as ``TypeDependency[...]``
+while existing ``NamedDependency``, ``TypeDependency``, and request parameter
+markers are preserved. Plain synchronous non-generator ``@factory`` functions
+default to ``sync_to_thread=False``.
+
+User-supplied ``Litestar(dependencies=...)`` entries take precedence over
+discovered providers, and ``"app"``-scoped providers automatically bind to the
+outermost configured ``dependency_scopes[0]`` when customized. Call
+``config.build_di_registry()`` in workers or CLI commands to build a standalone
+``DIRegistry``.
+
+External DI Frameworks
+----------------------
+
+Autowire does not bundle framework-specific DI integrations or optional extras.
+Any external DI library can plug into Autowire on both Litestar 2 and
+Litestar 3 through three generic seams:
+
+- ``HandlerWrapper`` wraps discovered HTTP and WebSocket route handlers on
+  fresh router copies without mutating ``Controller`` classes.
+- ``AutowireConfig.discover(module_names, finder)`` collects provider objects
+  or registration callables from the same selected feature packages.
+- ``AutowireLoader`` runs a per-domain module loader during app initialization,
+  and ``router_class`` plugs in a custom ``litestar.Router`` subclass.
+
+Decorator-based DI (such as Dishka):
+
+.. code-block:: python
+
+    from contextlib import asynccontextmanager
+    from dishka import Provider, make_async_container
+    from dishka.integrations.litestar import inject, inject_websocket, setup_dishka
+    from litestar import Litestar
+    from litestar_autowire import AutowireConfig, AutowirePlugin, HandlerWrapper
+
+    config = AutowireConfig(
+        domain_packages=["my_app.domains"],
+        integrations=[HandlerWrapper(name="di", http=inject, websocket=inject_websocket)],
+    )
+    providers = config.discover(
+        "providers",
+        lambda mod: [v for k, v in vars(mod).items() if not k.startswith("_") and isinstance(v, Provider)],
+    )
+    container = make_async_container(*providers)
+
+
+    @asynccontextmanager
+    async def lifespan(_app: Litestar):
+        try:
+            yield
+        finally:
+            await container.close()
+
+
+    app = Litestar(lifespan=[lifespan], plugins=[AutowirePlugin(config)])
+    setup_dishka(container, app)
+
+Registry-based DI (such as ``svcs``):
+
+.. code-block:: python
+
+    from contextlib import asynccontextmanager
+    import svcs
+    from litestar import Litestar
+    from litestar.middleware import ASGIMiddleware
+    from litestar_autowire import AutowireConfig, AutowirePlugin
+
+    config = AutowireConfig(domain_packages=["my_app.domains"])
+    registrars = config.discover(
+        "providers",
+        lambda mod: [fn] if callable(fn := getattr(mod, "register", None)) else [],
+    )
+
+
+    class SvcsMiddleware(ASGIMiddleware):
+        async def handle(self, scope, receive, send, next_app):
+            async with svcs.Container(scope["app"].state["svcs_registry"]) as container:
+                scope.setdefault("state", {})["svcs_container"] = container
+                await next_app(scope, receive, send)
+
+
+    @asynccontextmanager
+    async def svcs_lifespan(app: Litestar):
+        async with svcs.Registry() as registry:
+            for register in registrars:
+                register(registry)
+            app.state["svcs_registry"] = registry
+            yield
+
+
+    app = Litestar(
+        lifespan=[svcs_lifespan],
+        middleware=[SvcsMiddleware()],
+        plugins=[AutowirePlugin(config)],
+    )
 
 Optional Integrations
 =====================
@@ -131,42 +275,27 @@ Built-in integrations use string aliases:
 
     AutowireConfig(
         domain_packages=["my_app.domains"],
-        integrations=["dishka", "queues"],
+        integrations=["queues"],
     )
-
-``dishka`` wraps discovered controllers in Dishka's Litestar router. Configure
-Dishka separately with ``setup_dishka(...)``.
 
 ``queues`` imports task modules with ``litestar_queues.discover_tasks``.
 Litestar Queues still owns queue configuration, execution, workers, schedules,
-and task results.
+and task results. When ``litestar_queues`` is not installed, Autowire raises
+``MissingDependencyError`` (an ``ImportError`` subclass naming
+``litestar-autowire[queues]``).
 
 Unknown string aliases raise ``ValueError``.
 
 Integration Detection
 ---------------------
 
-Listing built-in integrations is optional. Autowire enables one when the
-application already uses it:
+Listing ``"queues"`` is optional. Autowire enables it automatically when
+``QueuePlugin`` from ``litestar_queues`` is registered on the application and
+every configured domain package resolves.
 
-.. list-table::
-    :header-rows: 1
-
-    * - Integration
-      - Enabled when
-    * - ``dishka``
-      - A discovered controller handler declares a ``FromDishka[...]``
-        parameter and no ``router_class`` is set. Dishka being installed is not
-        enough, and handlers already wrapped with Dishka's ``inject`` decorator
-        are left alone.
-    * - ``queues``
-      - ``QueuePlugin`` from ``litestar_queues`` is registered on the
-        application and every configured domain package resolves.
-
-Detected integrations behave exactly like listed ones and are named in the
-startup log. Listed integrations and an explicit ``router_class`` always take
-precedence. Set ``detect_integrations=False`` to enable integrations only by
-listing them.
+Detected integrations behave like listed ones and are named in the startup log.
+Listed integrations always take precedence. Set ``detect_integrations=False`` to
+enable integrations only by listing them.
 
 Plugin Order
 ============
@@ -197,14 +326,15 @@ can reuse the same configuration object:
 ``load_queue_tasks()`` imports the same task modules as the ``queues``
 integration, using the configured task modules, feature filters, and reload
 setting. ``resolve_feature_packages()`` returns the selected feature packages
-for custom loaders. Calling ``litestar_queues.discover_tasks`` directly walks
-the whole package and does not apply feature filters.
+for custom loaders, ``discover(module_names, finder)`` collects custom domain
+objects using the same filters, and ``build_di_registry()`` builds a standalone
+Litestar 3 ``DIRegistry``.
 
 Autowire Loader
 ===============
 
 Use ``AutowireLoader`` when another registry needs each discovered domain module
-loaded:
+loaded during app initialization:
 
 .. code-block:: python
 
@@ -249,13 +379,12 @@ shared Autowire context:
         integrations=[InventoryIntegration()],
     )
 
-Custom integration names cannot reuse built-in names such as ``dishka`` or
-``queues``.
+Custom integration names cannot reuse built-in names such as ``queues``.
 
 Discovery Logs
 ==============
 
-By default, Autowire defers discovery logs to the Litestar startup lifespan.
-The summary includes controller, domain, listener, and task counts. Debug
-logging includes the controller inventory grouped by domain. Set
-``log_discovered=False`` to disable these logs.
+By default, Autowire defers discovery logs to the Litestar startup lifecycle.
+The summary includes controller, domain, listener, and task counts (plus
+providers when enabled). Debug logging includes the controller inventory
+grouped by domain. Set ``log_discovered=False`` to disable these logs.

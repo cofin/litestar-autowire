@@ -1,19 +1,37 @@
 """Configuration objects for Litestar Autowire."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from litestar_autowire._internal import normalize_optional_str_tuple, normalize_str_tuple, validate_feature_filter
-from litestar_autowire.discovery import FeatureFilter, discover_feature_packages, discover_queue_tasks
+from litestar_autowire.discovery import (
+    FeatureFilter,
+    discover_components,
+    discover_feature_packages,
+    discover_queue_tasks,
+)
 from litestar_autowire.integrations import (
     SUPPORTED_INTEGRATIONS,
     AutowireIntegration,
     AutowireIntegrationsInput,
     normalize_integrations,
 )
+from litestar_autowire.providers import build_di_registry
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable
+    from typing import TypeAlias
+
+    from litestar import Request, Router
+
+    BeforeRequestHook: TypeAlias = Callable[[Request[Any, Any, Any]], Any]
+    AfterResponseHook: TypeAlias = Callable[[Request[Any, Any, Any]], Awaitable[None] | None]
 
 __all__ = ("SUPPORTED_INTEGRATIONS", "AutowireConfig")
+
+_ComponentT = TypeVar("_ComponentT")
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -23,11 +41,12 @@ class AutowireConfig:
     Attributes:
         domain_packages: Dotted domain package names to inspect. Each package
             and its direct child packages are checked for configured
-            controller, listener, and task submodules.
+            controller, listener, provider, and task submodules.
         integrations: Optional built-in integration names or custom integration
-            objects. Supported built-in values are ``"dishka"`` to wrap
-            discovered controllers in Dishka's Litestar router and ``"queues"``
-            to import task modules with ``litestar_queues.discover_tasks``.
+            objects. Built-in support includes ``"queues"`` for
+            ``litestar_queues.discover_tasks`` alongside generic helpers such as
+            :class:`~litestar_autowire.AutowireLoader` and
+            :class:`~litestar_autowire.HandlerWrapper`.
         include_features: Optional allowlist of child feature package names (or
             full dotted package paths) to include before import. When set, only
             matching feature packages are discovered.
@@ -38,34 +57,36 @@ class AutowireConfig:
             feature name and returning whether that feature should be imported.
         discover_controllers: Register discovered ``Controller`` subclasses.
         discover_listeners: Register discovered Litestar event listeners.
+        discover_providers: Register discovered Litestar 3 ``Provider`` objects.
         controller_modules: Submodule names that may contain controllers.
         listener_modules: Submodule names that may contain event listeners.
+        provider_modules: Submodule names that may contain Litestar 3 DI providers.
         task_modules: Subpackage names that may contain ``litestar_queues`` tasks.
-        router_class: Optional router class used to wrap discovered controllers.
-            Pass ``litestar.Router`` or a compatible router type.
+        router_class: Optional ``litestar.Router`` subclass used to wrap
+            discovered controllers.
         before_request: Optional hook attached to the wrapper router.
         after_response: Optional hook attached to the wrapper router.
         force_reload_tasks: Re-import task modules already loaded by
             ``litestar_queues``.
         log_discovered: Emit startup logs summarizing discovered components.
         detect_integrations: Enable built-in integrations the application
-            already uses without listing them. ``"dishka"`` is detected when a
-            discovered controller handler declares ``FromDishka`` parameters
-            and ``"queues"`` when the ``litestar_queues`` plugin is registered
-            on the application. Listed integrations and an explicit
-            ``router_class`` always take precedence.
+            already uses without listing them (such as ``"queues"`` when
+            ``QueuePlugin`` is registered on the application). Listed
+            integrations always take precedence.
     """
 
     domain_packages: tuple[str, ...] = ()
     integrations: tuple[AutowireIntegration, ...] = ()
     discover_controllers: bool = True
     discover_listeners: bool = True
+    discover_providers: bool = False
     controller_modules: tuple[str, ...] = ("controllers", "routes", "controller", "route")
     listener_modules: tuple[str, ...] = ("events", "listeners")
+    provider_modules: tuple[str, ...] = ("providers",)
     task_modules: tuple[str, ...] = ("jobs",)
-    router_class: type[Any] | None = None
-    before_request: Any | None = None
-    after_response: Any | None = None
+    router_class: "type[Router] | None" = None
+    before_request: "BeforeRequestHook | None" = None
+    after_response: "AfterResponseHook | None" = None
     force_reload_tasks: bool = False
     log_discovered: bool = True
     include_features: tuple[str, ...] | None = None
@@ -83,22 +104,19 @@ class AutowireConfig:
         feature_filter: FeatureFilter | None = None,
         discover_controllers: bool = True,
         discover_listeners: bool = True,
+        discover_providers: bool = False,
         controller_modules: Iterable[str] | str = ("controllers", "routes", "controller", "route"),
         listener_modules: Iterable[str] | str = ("events", "listeners"),
+        provider_modules: Iterable[str] | str = ("providers",),
         task_modules: Iterable[str] | str = ("jobs",),
-        router_class: type[Any] | None = None,
-        before_request: Any | None = None,
-        after_response: Any | None = None,
+        router_class: "type[Router] | None" = None,
+        before_request: "BeforeRequestHook | None" = None,
+        after_response: "AfterResponseHook | None" = None,
         force_reload_tasks: bool = False,
         log_discovered: bool = True,
         detect_integrations: bool = True,
-        extensions: Any | None = None,
     ) -> None:
         """Initialize and normalize discovery configuration."""
-        if extensions is not None:
-            msg = "AutowireConfig.extensions was renamed to integrations. Use integrations=[...]."
-            raise TypeError(msg)
-
         validate_feature_filter(feature_filter)
 
         object.__setattr__(self, "domain_packages", normalize_str_tuple(domain_packages))
@@ -108,8 +126,10 @@ class AutowireConfig:
         object.__setattr__(self, "feature_filter", feature_filter)
         object.__setattr__(self, "discover_controllers", discover_controllers)
         object.__setattr__(self, "discover_listeners", discover_listeners)
+        object.__setattr__(self, "discover_providers", discover_providers)
         object.__setattr__(self, "controller_modules", normalize_str_tuple(controller_modules))
         object.__setattr__(self, "listener_modules", normalize_str_tuple(listener_modules))
+        object.__setattr__(self, "provider_modules", normalize_str_tuple(provider_modules))
         object.__setattr__(self, "task_modules", normalize_str_tuple(task_modules))
         object.__setattr__(self, "router_class", router_class)
         object.__setattr__(self, "before_request", before_request)
@@ -130,6 +150,36 @@ class AutowireConfig:
         """
         return discover_feature_packages(
             self.domain_packages,
+            include_features=self.include_features,
+            exclude_features=self.exclude_features,
+            feature_filter=self.feature_filter,
+        )
+
+    def discover(
+        self, module_names: Iterable[str] | str, finder: Callable[[ModuleType], Iterable[_ComponentT]]
+    ) -> list[_ComponentT]:
+        """Discover domain objects matching ``finder`` using this config's filters.
+
+        External DI frameworks and custom registries can call this helper to
+        collect providers or registrar functions from every selected feature
+        package without duplicating package walking or filter logic.
+        """
+        return discover_components(
+            self.domain_packages,
+            module_names,
+            finder,
+            include_features=self.include_features,
+            exclude_features=self.exclude_features,
+            feature_filter=self.feature_filter,
+        )
+
+    def build_di_registry(self, name: str = "autowire", *, scopes: Iterable[str] | None = None) -> Any:
+        """Build a standalone Litestar 3 ``DIRegistry`` from configured provider modules."""
+        return build_di_registry(
+            self.domain_packages,
+            self.provider_modules,
+            name=name,
+            scopes=scopes,
             include_features=self.include_features,
             exclude_features=self.exclude_features,
             feature_filter=self.feature_filter,

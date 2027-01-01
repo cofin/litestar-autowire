@@ -14,10 +14,10 @@ exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for 
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
-litestar = "2099-01-01T00:00:00Z"
-litestar-autowire = "2099-01-01T00:00:00Z"
-litestar-queues = "2099-01-01T00:00:00Z"
-ruff = "2099-01-01T00:00:00Z"
+litestar = false
+litestar-autowire = false
+litestar-queues = false
+ruff = false
 
 [[package]]
 name = "alabaster"
@@ -113,6 +113,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/66/83/6607060659998f00afdea0d8375c1e6e2b7d515ab905090d9a5a02f48851/ast_serialize-0.13.1-cp39-abi3-win32.whl", hash = "sha256:4f98da562e5901d69c7dd30885594c5438f859edf354e9ac7517d188fb026c3a", size = 1131889, upload-time = "2026-10-17T00:04:12.953Z" },
     { url = "https://files.pythonhosted.org/packages/9f/6f/bafd6490fe7b355627fabe95f4417e3d02da93102c8552550eb9a0774e1e/ast_serialize-0.13.1-cp39-abi3-win_amd64.whl", hash = "sha256:ddf7cbc9c8abf70102c4a088efe154bb86bfb825b0a10e556d2b15972cf99bd7", size = 1171153, upload-time = "2026-10-17T00:04:14.362Z" },
     { url = "https://files.pythonhosted.org/packages/11/25/4235f4b375a67a37ac595bf478a5407a744eaf7b64113c1c3a5432b8d954/ast_serialize-0.13.1-cp39-abi3-win_arm64.whl", hash = "sha256:48f11d96c9ec71119612f8e79a8c55c12f2b136716d68347433c561d27a25f43", size = 1139035, upload-time = "2026-10-17T00:04:15.767Z" },
+]
+
+[[package]]
+name = "attrs"
+version = "26.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9a/8e/82a0fe20a541c03148528be8cac2408564a6c9a0cc7e9171802bc1d26985/attrs-26.1.0.tar.gz", hash = "sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32", size = 952055, upload-time = "2026-03-19T14:22:25.026Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl", hash = "sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309", size = 67548, upload-time = "2026-03-19T14:22:23.645Z" },
 ]
 
 [[package]]
@@ -1036,9 +1045,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-dishka = [
-    { name = "dishka" },
-]
 queues = [
     { name = "litestar-queues", version = "0.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "litestar-queues", version = "0.16.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -1052,6 +1058,7 @@ dev = [
     { name = "bump-my-version" },
     { name = "coverage", version = "7.16.2", source = { registry = "https://pypi.org/simple" }, extra = ["toml"], marker = "python_full_version < '3.11'" },
     { name = "coverage", version = "7.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "dishka" },
     { name = "httpx" },
     { name = "mypy" },
     { name = "prek" },
@@ -1071,6 +1078,7 @@ dev = [
     { name = "sphinx-copybutton" },
     { name = "sphinx-design", version = "0.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "sphinx-design", version = "0.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "svcs" },
     { name = "zizmor", marker = "python_full_version >= '3.11'" },
 ]
 doc = [
@@ -1096,26 +1104,28 @@ lint = [
 test = [
     { name = "coverage", version = "7.16.2", source = { registry = "https://pypi.org/simple" }, extra = ["toml"], marker = "python_full_version < '3.11'" },
     { name = "coverage", version = "7.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "dishka" },
     { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-sugar" },
+    { name = "svcs" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "dishka", marker = "extra == 'dishka'", specifier = ">=1.6.0" },
-    { name = "litestar", specifier = ">=2.23.0" },
+    { name = "litestar", specifier = ">=2.25.0" },
     { name = "litestar-queues", marker = "extra == 'queues'", specifier = ">=0.1.0" },
 ]
-provides-extras = ["dishka", "queues"]
+provides-extras = ["queues"]
 
 [package.metadata.requires-dev]
 build = [{ name = "bump-my-version", specifier = ">=1.2.0" }]
 dev = [
     { name = "bump-my-version", specifier = ">=1.2.0" },
     { name = "coverage", extras = ["toml"], specifier = ">=7.0.0" },
-    { name = "httpx", specifier = ">=0.24.1" },
+    { name = "dishka", specifier = ">=1.6.0" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "mypy", specifier = ">=1.13.0" },
     { name = "prek" },
     { name = "pyright", specifier = ">=1.1.386" },
@@ -1129,6 +1139,7 @@ dev = [
     { name = "sphinx-autobuild", specifier = ">=2021.3.14" },
     { name = "sphinx-copybutton", specifier = ">=0.5.2" },
     { name = "sphinx-design", specifier = ">=0.5.0" },
+    { name = "svcs", specifier = ">=24.1.0" },
     { name = "zizmor", marker = "python_full_version >= '3.11'", specifier = ">=1.33.0" },
 ]
 doc = [
@@ -1148,10 +1159,12 @@ lint = [
 ]
 test = [
     { name = "coverage", extras = ["toml"], specifier = ">=7.0.0" },
-    { name = "httpx", specifier = ">=0.24.1" },
+    { name = "dishka", specifier = ">=1.6.0" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
     { name = "pytest-sugar", specifier = ">=1.0.0" },
+    { name = "svcs", specifier = ">=24.1.0" },
 ]
 
 [[package]]
@@ -2779,6 +2792,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4", size = 80571, upload-time = "2026-10-24T15:04:10.371Z" },
+]
+
+[[package]]
+name = "svcs"
+version = "26.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "attrs" },
+    { name = "typing-extensions", marker = "python_full_version < '3.15'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9b/5e/89463bf7613fe723801b8f7000f37c4c36486adcda0d115ca417e513c7cc/svcs-26.2.0.tar.gz", hash = "sha256:129efb89586c2c52295ee00b00562af7d85d5535dad149534993e25fccbd76a6", size = 915193, upload-time = "2026-08-24T12:54:16.474Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/30/75/57ff9e594ee14d0948d3a77546894c5eb89616eeb7d8989962d6bcd1557b/svcs-26.2.0-py3-none-any.whl", hash = "sha256:a1f074f345195b961fbf29af07f6ce181f7598813793773db20cf43870949c81", size = 22319, upload-time = "2026-08-24T12:54:14.953Z" },
 ]
 
 [[package]]
