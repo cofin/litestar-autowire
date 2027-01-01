@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/banner-inline-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/_static/banner-inline-light.svg">
-  <img alt="Litestar Autowire" src="docs/_static/banner-inline-light.svg" width="520">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cofin/litestar-autowire/main/docs/_static/banner-inline-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/cofin/litestar-autowire/main/docs/_static/banner-inline-light.svg">
+  <img alt="Litestar Autowire" src="https://raw.githubusercontent.com/cofin/litestar-autowire/main/docs/_static/banner-inline-light.svg" width="520">
 </picture>
 
 <p><strong>Domain package discovery for Litestar controllers, event listeners, DI providers, and queue tasks.</strong></p>
