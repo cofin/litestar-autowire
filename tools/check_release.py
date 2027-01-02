@@ -13,7 +13,7 @@ from zipfile import ZipFile
 __all__ = ("dependency_name", "inspect_sdist", "inspect_wheel", "main", "smoke_wheel")
 
 ROOT = Path(__file__).parents[1]
-EXPECTED_VERSION = "0.3.0"
+EXPECTED_VERSION = "0.4.0"
 SUPPORTED_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 BASE_DEPENDENCIES = frozenset({"litestar"})
 EXTRA_DEPENDENCIES = frozenset({"litestar-queues"})
