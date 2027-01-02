@@ -4,7 +4,7 @@ requires = ["hatchling>=1.27.0"]
 
 [project]
 name = "litestar-autowire"
-version = "0.3.0"
+version = "0.4.0"
 description = "Domain package discovery for Litestar controllers, event listeners, DI providers, and queue tasks"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -122,7 +122,7 @@ ruff = false
 allow_dirty = true
 commit = false
 commit_args = "--no-verify"
-current_version = "0.3.0"
+current_version = "0.4.0"
 ignore_missing_files = false
 ignore_missing_version = false
 message = "chore(release): bump to v{new_version}"

@@ -2,8 +2,8 @@
 Changelog
 =========
 
-Unreleased
-==========
+0.4.0
+=====
 
 Added
 -----
@@ -38,7 +38,13 @@ Changed
   unreadable package directories at debug level.
 - Replaces the ``2099-01-01T00:00:00Z`` ``uv`` exclude-newer sentinel with
   ``false`` and enforces no ``from __future__ import annotations`` through
-  Ruff ``TID251``.
+  Ruff ``TID251`` (`#23 <https://github.com/cofin/litestar-autowire/pull/23>`_).
+- Adopts PEP 639 license metadata and ``Framework :: Litestar`` classifiers in
+  ``pyproject.toml``, simplifies ``README.md``, and updates pinned GitHub
+  Actions (``codeql-action`` ``v4.39.6``, ``upload-pages-artifact`` ``v5.0.1``,
+  and ``action-semantic-pull-request`` ``v6.1.5``)
+  (`#23 <https://github.com/cofin/litestar-autowire/pull/23>`_,
+  `#24 <https://github.com/cofin/litestar-autowire/pull/24>`_).
 
 Removed
 -------
